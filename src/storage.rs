@@ -20,6 +20,7 @@ use crate::parts::{classify_folder, default_keeps_key};
 
 pub fn user_home_dir() -> PathBuf {
     std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
 }
@@ -68,6 +69,8 @@ fn write_atomic_json<T: Serialize>(path: &Path, payload: &T, restricted_perms: b
         f.write_all(b"\n")?;
         f.sync_all()?;
     }
+    #[cfg(not(unix))]
+    let _ = restricted_perms;
     #[cfg(unix)]
     if restricted_perms {
         use std::os::unix::fs::PermissionsExt;

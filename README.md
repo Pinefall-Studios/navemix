@@ -8,7 +8,8 @@
 <p align="center"><strong>Live sound for church teams</strong></p>
 
 <p align="center">
-  <a href="docs/installation.md"><strong>Install NaveMix</strong></a> ·
+  <a href="docs/desktop.md"><strong>Mac &amp; Windows apps</strong></a> ·
+  <a href="docs/installation.md"><strong>Browser setup</strong></a> ·
   <a href="docs/user-guide.md"><strong>Operator guide</strong></a> ·
   <a href="docs/how-it-works.md"><strong>How it works</strong></a> ·
   <a href="#screenshots"><strong>Screenshots</strong></a>
@@ -25,7 +26,7 @@
   <a href="LICENSE">MIT license</a>
 </p>
 
-NaveMix runs on the sound booth computer and opens in a browser. Volunteers can practice on a simulated board, check microphones, prepare a setlist, and control a connected mixer or Ableton Live.
+NaveMix runs on the sound booth computer as a desktop app or in a browser. Volunteers can practice on a simulated board, check microphones, prepare a setlist, and control a connected mixer or Ableton Live.
 
 Tell the assistant **“The lead vocal is getting buried.”** It shows a *Change Slip* with the channel, level, and EQ changes it recommends. You can review the steps before applying them. The built-in practice assistant works offline after installation.
 
@@ -35,7 +36,9 @@ Tell the assistant **“The lead vocal is getting buried.”** It shows a *Chang
 
 Start with the **Practice Rig**. You don't need a mixer, microphone, Ableton Live, or an AI account.
 
-**First installation?** Follow the [installation guide](docs/installation.md) for macOS, Linux and Windows prerequisites, startup checks and updates. To build from source you need Git, stable Rust with Cargo, Node.js 22.6 or newer with npm, and your platform's native build tools.
+**Desktop app** · Follow the [macOS and Windows guide](docs/desktop.md) to install a test build or create an installer. Open NaveMix to start the console.
+
+**Browser and CLI** · Follow the [installation guide](docs/installation.md) for macOS, Linux and Windows prerequisites, startup checks and updates. To build from source you need Git, stable Rust with Cargo, Node.js 22.6 or newer with npm, and your platform's native build tools.
 
 Run these commands in a terminal. The first build downloads dependencies.
 
@@ -197,7 +200,9 @@ Upgrading from HolySound? Use `navemix` in launcher and MCP commands. NaveMix re
 
 ## Tablet access
 
-On a trusted booth network, start the server with `cargo run --locked -- serve --lan`. Open the printed address on the tablet and enter the PIN shown in the terminal. Manage access under **Settings → Church Wi-Fi & iPad**. Add `--backend simulated --provider demo` for practice.
+In the desktop app, choose **Settings → Church Wi-Fi & iPad → Start sharing**. Open the displayed URL and enter the session PIN. **Stop sharing** disconnects tablets and expires the PIN.
+
+For the CLI on a trusted booth network, start the server with `cargo run --locked -- serve --lan`. Open the printed address on the tablet and enter the PIN shown in the terminal. Manage access under **Settings → Church Wi-Fi & iPad**. Add `--backend simulated --provider demo` for practice.
 
 The default server listens on the local computer. `--lan` listens on all IPv4 interfaces and serves plain HTTP. The PIN controls remote API access but does not encrypt traffic. Keep the console off public networks. Browser microphones require a [secure context](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia), typically localhost or HTTPS. Booth inputs still work when a tablet connects over HTTP.
 

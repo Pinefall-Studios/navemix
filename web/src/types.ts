@@ -382,6 +382,7 @@ export interface MidiStatusPayload {
 }
 
 export interface NetworkInfoPayload {
+  desktop?: "host" | "remote";
   bind_host: string;
   port: number;
   lan_exposed: boolean;

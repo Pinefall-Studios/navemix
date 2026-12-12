@@ -446,7 +446,7 @@ export function SettingsDialog({
       const res = await api.updateNetworkConfig(patch);
       setNetData(res);
       setPinDraft(res.pin || "");
-      if (res.pin_enabled && res.pin) {
+      if (!res.desktop && res.pin_enabled && res.pin) {
         saveBoothPin(res.pin);
       }
       if (toastMsg) onNotify(toastMsg);
@@ -1194,7 +1194,10 @@ export function SettingsDialog({
         )}
 
         {/* ================= TAB 4: CHURCH WI-FI & IPAD ================= */}
-        {tab === "network" && netData && (
+        {tab === "network" && netData?.desktop === "remote" && (
+          <p className="muted-copy">This tablet shares the desktop mix. Manage remote access on the booth computer.</p>
+        )}
+        {tab === "network" && netData && netData.desktop !== "remote" && (
           <div className="settings-panel">
             <div className="ai-active-strip">
               <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
@@ -1208,13 +1211,32 @@ export function SettingsDialog({
                   <div className="muted-copy" style={{ fontSize: 12 }}>
                     {netData.lan_exposed
                       ? "Any tablet or phone on your church Wi-Fi can open the console URLs below."
-                      : "Run navemix serve --lan to connect an iPad on the church Wi-Fi."}
+                      : netData.desktop
+                        ? "Start sharing to connect a tablet on the booth network."
+                        : "Run navemix serve --lan to connect an iPad on the church Wi-Fi."}
                   </div>
                 </div>
               </div>
             </div>
 
-            {!netData.lan_exposed && (
+            {netData.desktop === "host" && (
+              <div className="console-form-card">
+                <div className="other-row">
+                  <strong>{netData.lan_exposed ? "Session PIN" : "Tablet access"}</strong>
+                  {netData.lan_exposed && <code className="mono" style={{ fontSize: 20, letterSpacing: 3 }}>{netData.pin}</code>}
+                  <button type="button" disabled={netBusy} className="btn btn-sm btn-primary"
+                    onClick={() => void updateNetwork({ sharing: !netData.lan_exposed })}>
+                    {netData.lan_exposed ? "Stop sharing" : "Start sharing"}
+                  </button>
+                </div>
+                <p className="muted-copy">
+                  Share only on a trusted network. Anyone with the PIN can control this mix over unencrypted HTTP.
+                  Stopping sharing disconnects tablets and expires the PIN.
+                </p>
+              </div>
+            )}
+
+            {!netData.desktop && !netData.lan_exposed && (
               <div className="cmd-box mono">
                 <span>Launch for Church Wi-Fi:</span>
                 <code style={{ flex: 1 }}>{netData.lan_command}</code>
@@ -1228,13 +1250,13 @@ export function SettingsDialog({
               </div>
             )}
 
-            <div className="console-form-card">
+            {netData.lan_exposed && <div className="console-form-card">
               <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 8 }}>
                 Sanctuary iPad &amp; Phone URLs
               </div>
               {netData.lan_urls.length === 0 ? (
                 <div className="muted-copy" style={{ fontSize: 12.5 }}>
-                  Local URL: <code className="mono">{netData.local_url}</code>
+                  No network address found. Connect the booth computer to the local network and reopen Settings.
                 </div>
               ) : (
                 <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -1254,9 +1276,9 @@ export function SettingsDialog({
                   ))}
                 </div>
               )}
-            </div>
+            </div>}
 
-            <div className="console-form-card">
+            {!netData.desktop && <div className="console-form-card">
               <div style={{ fontWeight: 700, fontSize: 13.5, marginBottom: 8 }}>
                 Wi-Fi Booth PIN Protection
               </div>
@@ -1272,7 +1294,7 @@ export function SettingsDialog({
                     )
                   }
                 />
-                <span>Require a PIN from remote tablets &amp; phones (this Mac stays unlocked automatically)</span>
+                <span>Require a PIN from remote tablets &amp; phones (the booth computer stays unlocked automatically)</span>
               </label>
 
               <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
@@ -1311,7 +1333,7 @@ export function SettingsDialog({
                   ↻ Generate New PIN
                 </button>
               </div>
-            </div>
+            </div>}
           </div>
         )}
       </div>

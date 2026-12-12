@@ -843,10 +843,10 @@ async fn sse_meters(
     )
 }
 
-pub fn create_router_with_bind(
+/// Shared HTTP API. The CLI serves files from disk, while the desktop app embeds them.
+pub fn create_api_router(
     app: Arc<NaveMixApp>,
     lan_pin: Option<String>,
-    web_dist: Option<PathBuf>,
     bind_host: String,
     bind_port: u16,
 ) -> Router {
@@ -862,7 +862,7 @@ pub fn create_router_with_bind(
         bind_port,
     };
 
-    let api = Router::new()
+    Router::new()
         .route("/api/state", get(get_state))
         .route("/api/notes", get(get_notes))
         .route("/api/devices", get(get_devices))
@@ -914,8 +914,17 @@ pub fn create_router_with_bind(
         .route("/api/events", get(sse_events))
         .route("/api/meters", get(sse_meters))
         .layer(middleware::from_fn_with_state(state.clone(), lan_pin_middleware))
-        .with_state(state);
+        .with_state(state)
+}
 
+pub fn create_router_with_bind(
+    app: Arc<NaveMixApp>,
+    lan_pin: Option<String>,
+    web_dist: Option<PathBuf>,
+    bind_host: String,
+    bind_port: u16,
+) -> Router {
+    let api = create_api_router(app, lan_pin, bind_host, bind_port);
     if let Some(dist_dir) = web_dist
         && dist_dir.join("index.html").exists()
     {

@@ -2,7 +2,9 @@
 
 # How NaveMix works
 
-NaveMix runs on the booth computer. A browser displays the board, a Rust server talks to the selected console, and an optional AI provider helps interpret the session. You can operate the faders without sending a chat message.
+NaveMix runs on the booth computer. The desktop app or a browser displays the board, a Rust server talks to the selected console, and an optional AI provider helps interpret the session. You can operate the faders without sending a chat message.
+
+The [desktop app](desktop.md) uses Tauri to run the Rust engine and display the bundled React interface in the operating system’s webview. It chooses an available loopback port at launch. Optional tablet sharing opens a second, PIN-protected listener connected to that same session. The standalone CLI serves the interface from disk.
 
 ## Where the sound goes
 
@@ -15,7 +17,7 @@ flowchart LR
     Desk -->|USB audio feed| Audio["Local audio analysis"]
     Mic["Booth mic"] --> Audio
     Audio -->|Measurements| Server["NaveMix server"]
-    Browser["Browser or tablet"] -->|Controls and messages| Server
+    Browser["Desktop, browser or tablet"] -->|Controls and messages| Server
     Server -->|Meters and results| Browser
     Server -->|Control commands| Desk
     Server -->|Session notes and requests| AI["Selected assistant"]

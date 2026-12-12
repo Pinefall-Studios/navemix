@@ -192,9 +192,12 @@ pub fn provider_catalog() -> Vec<Value> {
 pub fn find_binary(name: &str) -> Option<PathBuf> {
     if let Some(paths) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&paths) {
-            let cand = dir.join(name);
-            if cand.is_file() {
-                return Some(cand);
+            #[cfg(windows)]
+            let candidates = [dir.join(format!("{name}.exe")), dir.join(format!("{name}.cmd"))];
+            #[cfg(not(windows))]
+            let candidates = [dir.join(name)];
+            if let Some(binary) = candidates.into_iter().find(|path| path.is_file()) {
+                return Some(binary);
             }
         }
     }

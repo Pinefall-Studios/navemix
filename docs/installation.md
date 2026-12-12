@@ -2,6 +2,8 @@
 
 # Install NaveMix
 
+For a standalone macOS or Windows app, follow the [desktop installation guide](desktop.md). The steps below are for browser and command-line use.
+
 Install NaveMix on the computer that will connect to the sound equipment. It runs a local server and serves the controls in a browser. A tablet can use the same server without a second installation.
 
 This guide builds NaveMix from source. The first build needs an internet connection. The Practice Rig and built-in assistant work offline afterward, without a mixer, microphone, or AI account.
@@ -43,7 +45,7 @@ The last command creates `web/dist`. Keep it with the project. The Rust server l
 
 ## 3. Start a practice session
 
-If you use Windows and your environment has no `HOME` variable, set `$env:NAVEMIX_HOME = Join-Path $HOME ".navemix"` in PowerShell before a normal launch to keep settings in your user profile. Otherwise NaveMix can store them under the working directory.
+On Windows, NaveMix uses `USERPROFILE` when `HOME` is unset. Set `NAVEMIX_HOME` to choose a separate settings directory.
 
 For a **first installation**, run this from the directory containing `Cargo.toml`.
 

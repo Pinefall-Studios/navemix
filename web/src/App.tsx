@@ -44,6 +44,29 @@ export function App() {
   const [pinInput, setPinInput] = useState("");
   const [toast, setToast] = useState<{ text: string; kind: "info" | "error" } | null>(null);
 
+  useEffect(() => {
+    const onMenu = (event: Event) => {
+      const action = (event as CustomEvent<string>).detail;
+      if (document.querySelector(".modal-backdrop") || document.querySelector(".booth-login")) return;
+      switch (action) {
+        case "board":
+        case "songs":
+        case "room": {
+          const target = action === "board" ? "mixer" : action;
+          setTab(target);
+          setMobileView(target);
+          break;
+        }
+        case "settings": setSettingsTab("console"); break;
+        case "audio": setSettingsTab("audio"); break;
+        case "snapshots": setShowCheckpoints(true); break;
+        case "guide": setShowHelp(true); break;
+      }
+    };
+    window.addEventListener("navemix-menu", onMenu);
+    return () => window.removeEventListener("navemix-menu", onMenu);
+  }, []);
+
   const notify = useCallback((text: string, kind: "info" | "error" = "info") => {
     setToast({ text, kind });
   }, []);
@@ -225,13 +248,13 @@ export function App() {
         >
           <Brand />
           <label htmlFor="booth-pin">Enter the sound booth PIN</label>
-          <p className="muted-copy">Ask the booth operator for the four-digit code.</p>
+          <p className="muted-copy">Ask the booth operator for the current code.</p>
           <input
             id="booth-pin"
             type="password"
             inputMode="numeric"
             className="text-input mono"
-            placeholder="••••"
+            placeholder="Booth PIN"
             value={pinInput}
             onChange={(e) => setPinInput(e.target.value)}
             autoFocus

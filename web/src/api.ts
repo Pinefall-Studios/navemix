@@ -175,7 +175,7 @@ export const api = {
 
   // Church Wi-Fi / LAN Remote Access
   getNetworkInfo: () => req<NetworkInfoPayload>("/api/network/info"),
-  updateNetworkConfig: (payload: { pin_enabled?: boolean; pin?: string; regenerate_pin?: boolean }) =>
+  updateNetworkConfig: (payload: { pin_enabled?: boolean; pin?: string; regenerate_pin?: boolean; sharing?: boolean }) =>
     req<NetworkInfoPayload>("/api/network/config", payload),
 
   // Multi-Source Live Audio Inputs (Local Mic, USB Interfaces, Virtual/Loopback, Browser)

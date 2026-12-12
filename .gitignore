@@ -9,3 +9,7 @@ web/dist/
 .DS_Store
 *.als.tmp
 *.tsbuildinfo
+
+desktop/node_modules/
+desktop/src-tauri/gen/
+desktop/artifacts/
