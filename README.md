@@ -8,6 +8,13 @@
 <p align="center"><strong>Live sound for church teams</strong></p>
 
 <p align="center">
+  <a href="docs/installation.md"><strong>Install NaveMix</strong></a> ·
+  <a href="docs/user-guide.md"><strong>Operator guide</strong></a> ·
+  <a href="docs/how-it-works.md"><strong>How it works</strong></a> ·
+  <a href="#screenshots"><strong>Screenshots</strong></a>
+</p>
+
+<p align="center">
   <a href="#quick-start">Quick start</a> ·
   <a href="#audio-inputs">Audio inputs</a> ·
   <a href="#console-connections">Consoles</a> ·
@@ -28,7 +35,7 @@ Tell the assistant **“The lead vocal is getting buried.”** It shows a *Chang
 
 Start with the **Practice Rig**. You don't need a mixer, microphone, Ableton Live, or an AI account.
 
-Install [Git](https://git-scm.com/downloads), [stable Rust with Cargo](https://rustup.rs/), and [Node.js](https://nodejs.org/en/download) with npm. Use Node 22.6 or newer. On macOS, install the Xcode Command Line Tools. On Debian or Ubuntu, install the native build tools and [ALSA development files](https://github.com/RustAudio/cpal#linux-build-dependencies) with `sudo apt install build-essential pkg-config libasound2-dev`.
+**First installation?** Follow the [installation guide](docs/installation.md) for macOS, Linux and Windows prerequisites, startup checks and updates. To build from source you need Git, stable Rust with Cargo, Node.js 22.6 or newer with npm, and your platform's native build tools.
 
 Run these commands in a terminal. The first build downloads dependencies.
 
@@ -53,11 +60,35 @@ Open **[http://127.0.0.1:8765](http://127.0.0.1:8765)**. Look for **Practice Rig
 
 The Practice Rig simulates the board and meters. **Play** changes the simulated transport state. To hear actual multitrack playback, use a playback system such as Ableton Live.
 
+Follow the [illustrated sound check](docs/user-guide.md#run-a-practice-sound-check) to compare the starting level, the pending suggestion and the applied EQ curve.
+
 > **Before connecting a live rig**
 >
-> Chat proposals wait for approval. Manual controls, MIDI commands, snapshot restores, and **Auto-Fix Whole Mix** can change the mix immediately. Auto-Fix saves before and after snapshots. A snapshot covers level, pan, mute, sends, and EQ by track name. Keep a separate scene or set backup on the desk or in Live for routing and other settings.
+> Chat proposals wait for approval. Manual controls, MIDI commands, snapshot restores, and **Auto-Fix Whole Mix** can change the mix immediately. Auto-Fix saves a snapshot before running and another if it applies changes. A snapshot covers level, pan, mute, sends, and EQ by track name. Keep a separate scene or set backup on the desk or in Live for routing and other settings.
 
-### Working with a large board
+## Screenshots
+
+These screenshots show the Practice Rig at desktop, tablet and phone sizes. Select an image to open it at full resolution.
+
+| [Inspect a vocal channel](docs/user-guide.md#3-check-what-changed) | [Navigate a 512-channel session](docs/user-guide.md#navigate-hundreds-of-channels) |
+| --- | --- |
+| [![Lead Vocal settings with a low cut, an EQ boost and effects sends](docs/images/vocal-eq.png)](docs/images/vocal-eq.png) | [![First bank of 14 strips on a board with 512 channels and two returns](docs/images/large-board.png)](docs/images/large-board.png) |
+
+[Console setup](docs/images/practice-setup.png) · [Phone Change Slip](docs/images/change-slip.png) · [Phone mixer](docs/images/mobile-board.png) · [Setlist](docs/images/songs.png) · [Snapshots](docs/images/snapshots.png)
+
+## How it works
+
+The booth computer runs the server. Each browser controls the same session. A connected mixer or Ableton Live handles the sound going to the room.
+
+| What you want to do | What to connect |
+| --- | --- |
+| Set a channel level on a connected desk | Choose a [console adapter](#console-connections) and verify the result at the desk. |
+| Measure a mic or check for clipping | Add an [audio input](#audio-inputs). A network control connection alone supplies no audio. |
+| Ask for a mix change | Use the built-in practice rules or [connect an AI provider](docs/how-it-works.md#choose-an-assistant). The assistant uses session notes and available measurements to prepare suggestions. |
+
+See [how audio, control and AI fit together](docs/how-it-works.md) for the signal diagram, an example request, what gets sent to a provider and which controls act immediately.
+
+## Working with a large board
 
 Open **Settings → Sound Console → Practice Rig**, choose **Practice channels**, then **Connect & Save**. This starts a fresh set with 10 to 512 input channels and two effects returns. Channels after 10 start empty. Connected desks retain their own channel limits.
 
