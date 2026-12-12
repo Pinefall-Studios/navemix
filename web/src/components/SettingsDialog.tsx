@@ -143,6 +143,8 @@ export function SettingsDialog({
     }
   }, [onNotify]);
 
+  const practiceSize = appState.live.backend === "simulated" ? Math.max(10, Math.min(512, appState.live.tracks.length)) : 10;
+  const practiceSizes = Array.from(new Set([10, 16, 32, 64, 128, 256, 512, practiceSize])).sort((a, b) => a - b);
   const loadConsole = useCallback(async () => {
     try {
       const res = await api.getConsoleConfig();
@@ -152,11 +154,11 @@ export function SettingsDialog({
       setDraftBackend(activeId);
       setDraftHost(res.config.host || meta?.default_host || "127.0.0.1");
       setDraftPort(res.config.port || meta?.default_port || 0);
-      setDraftChannels(res.config.channels || meta?.default_channels || 16);
+      setDraftChannels(activeId === "simulated" ? practiceSize : res.config.channels || meta?.default_channels || 16);
     } catch (e) {
       onNotify((e as Error).message, "error");
     }
-  }, [onNotify]);
+  }, [onNotify, practiceSize]);
 
   const loadMidi = useCallback(async () => {
     try {
@@ -899,9 +901,15 @@ export function SettingsDialog({
                     </label>
                   </div>
                 ) : (
-                  <p className="muted-copy" style={{ fontSize: 12.5 }}>
-                    No network setup required — uses the built-in Sunday Practice Rig immediately.
-                  </p>
+                  <label className="field-col">
+                    <span>Practice channels</span>
+                    <select className="select-dark" value={draftChannels} onChange={(e) => setDraftChannels(Number(e.target.value))}>
+                      {practiceSizes.map((count) => (
+                        <option key={count} value={count}>{count} channels{count === 10 ? " (Sunday set)" : ""}</option>
+                      ))}
+                    </select>
+                    <span className="muted-copy">Connecting starts a fresh Sunday set. Channels after 10 start empty.</span>
+                  </label>
                 )}
 
                 {probeResult && (

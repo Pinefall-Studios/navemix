@@ -28,6 +28,7 @@ export function App() {
   const [state, setState] = useState<AppStatePayload | null>(null);
   const [meters, setMeters] = useState<LiveMetersFrame | null>(null);
   const [tab, setTab] = useState<TabId>("mixer");
+  const [wideBoard, setWideBoard] = useState(false);
   const [mobileView, setMobileView] = useState<MobileView>("chat");
   const [sending, setSending] = useState(false);
   const [streamText, setStreamText] = useState("");
@@ -130,15 +131,6 @@ export function App() {
   }, [refresh, notify, pinRequired]);
 
   useEffect(() => {
-    const valid = new Set(
-      (state?.audio_inputs?.sources ?? [])
-        .filter((s) => s.kind === "browser_input" && s.enabled)
-        .map((s) => s.id),
-    );
-    syncActiveBrowserCaptures(valid);
-  }, [state?.audio_inputs?.sources]);
-
-  useEffect(() => {
     const pin = boothPin();
     const qs = pin ? `?pin=${encodeURIComponent(pin)}` : "";
     const es = new EventSource(`/api/meters${qs}`);
@@ -156,7 +148,7 @@ export function App() {
   const runLiveCmd = async (cmd: string, args: Record<string, unknown> = {}) => {
     try {
       const res = await api.liveCmd(cmd, args);
-      setState(res.state);
+      if (res.state) setState(res.state);
     } catch (e) {
       notify((e as Error).message, "error");
     }
@@ -278,7 +270,7 @@ export function App() {
         onOpenHelp={() => setShowHelp(true)}
       />
 
-      <main className="workspace-grid" data-mobile-view={mobileView}>
+      <main className={wideBoard && tab === "mixer" ? "workspace-grid wide-board" : "workspace-grid"} data-mobile-view={mobileView}>
         <ChatPane
           state={state}
           streamingText={streamText}
@@ -300,6 +292,18 @@ export function App() {
         <section className="session-pane">
           <div className="tab-bar">
             <div className="tab-list">
+              {tab === "mixer" && (
+                <button type="button" className="board-width" aria-expanded={!wideBoard}
+                  aria-label={wideBoard ? "Show assistant" : "Hide assistant"}
+                  title={wideBoard ? "Show assistant" : "Hide assistant for a wider board"}
+                  onClick={() => setWideBoard(!wideBoard)}>
+                  <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+                    <rect x="1.5" y="3" width="17" height="14" rx="2"/>
+                    <path d="M7 3v14"/>
+                    {!wideBoard && <path d="M4.3 5v10" strokeWidth="3"/>}
+                  </svg>
+                </button>
+              )}
               {(
                 [
                   ["mixer", "Sound Board"],
@@ -322,18 +326,18 @@ export function App() {
             </span>
           </div>
 
-          {tab === "mixer" && (
-            <MixerView
-              state={state}
-              meters={meters}
-              onCmd={runLiveCmd}
-              onPickSongMix={async (song) => setState(await api.songMix({ op: "pick", song }))}
-              onMoveFolder={async (track, folder) => setState(await api.moveFolder(track, folder))}
-              onSetTrackKey={async (track, follows) => setState(await api.setTrackKey(track, follows))}
-              onOpenCheckpoints={() => setShowCheckpoints(true)}
-              onOpenAudioSettings={() => setSettingsTab("audio")}
-            />
-          )}
+          <MixerView
+            hidden={tab !== "mixer"}
+            key={state.live.backend}
+            state={state}
+            meters={meters}
+            onCmd={runLiveCmd}
+            onPickSongMix={async (song) => setState(await api.songMix({ op: "pick", song }))}
+            onMoveFolder={async (track, folder) => setState(await api.moveFolder(track, folder))}
+            onSetTrackKey={async (track, follows) => setState(await api.setTrackKey(track, follows))}
+            onOpenCheckpoints={() => setShowCheckpoints(true)}
+            onOpenAudioSettings={() => setSettingsTab("audio")}
+          />
 
           {tab === "songs" && (
             <SongsView

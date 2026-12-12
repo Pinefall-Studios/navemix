@@ -36,7 +36,7 @@ export function dbToPercent(db: number): number {
     const [d0, p0] = FADER_LAW[i];
     const [d1, p1] = FADER_LAW[i + 1];
     if (db >= d0 && db <= d1) {
-      return Math.round(p0 + ((db - d0) / (d1 - d0)) * (p1 - p0));
+      return p0 + ((db - d0) / (d1 - d0)) * (p1 - p0);
     }
   }
   return 80;
@@ -56,8 +56,7 @@ export function percentToDb(pct: number): number {
 }
 
 export function formatLevel(db: number): string {
-  const pct = dbToPercent(db);
-  return pct <= 0 ? "Off" : `${pct}%`;
+  return db <= -70 ? "Off" : `${db > 0 ? "+" : ""}${db.toFixed(1)} dB`;
 }
 
 export function formatPan(pan: number): string {
@@ -119,7 +118,7 @@ export const api = {
   runExpert: (goal = "") =>
     req<AppStatePayload & { expert: { ok: boolean; applied: number; summary: string } }>("/api/expert", { goal }),
   liveCmd: (cmd: string, args: Record<string, unknown> = {}) =>
-    req<{ result: unknown; state: AppStatePayload }>("/api/live", { cmd, args }),
+    req<{ result: unknown; state?: AppStatePayload }>("/api/live", { cmd, args }),
   songMix: (payload: { op: string; song?: string | null; label?: string; checkpoint_id?: string }) =>
     req<AppStatePayload>("/api/song-mix", payload),
   updateRoom: (payload: { add?: string[]; remove?: number[] }) => req<AppStatePayload>("/api/room", payload),

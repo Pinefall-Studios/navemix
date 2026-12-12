@@ -81,7 +81,7 @@ pub fn build_backend_from_config(cfg: &ConsoleSettings) -> Arc<dyn SessionBacken
     let chs = if cfg.channels == 0 { 16 } else { cfg.channels };
 
     match raw.as_str() {
-        "simulated" | "sim" => Arc::new(SimulatedBackend::new()),
+        "simulated" | "sim" => Arc::new(SimulatedBackend::with_channels(cfg.channels)),
         "ableton" => {
             let port = if cfg.port == 0 { 9877 } else { cfg.port };
             Arc::new(AbletonLiveBackend::new(host, port))
@@ -152,7 +152,7 @@ pub fn build_backend(choice: Option<&str>) -> Arc<dyn SessionBackend> {
     let channels = crate::config_var("MIXER_CHANNELS")
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
-        .unwrap_or(16);
+        .unwrap_or(0);
     build_backend_from_config(&ConsoleSettings {
         backend: raw,
         host,

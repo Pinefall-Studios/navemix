@@ -55,6 +55,23 @@ fn test_tempdir(tag: &str) -> tempfile::TempDir {
 }
 
 #[test]
+fn large_practice_rig_preserves_channel_and_return_addresses() {
+    let rig = SimulatedBackend::with_channels(512);
+    rig.set_volume(511, -12.3, false).unwrap();
+    rig.set_volume(0, -6.5, true).unwrap();
+    let snap = rig.snapshot();
+    assert_eq!(snap.tracks.len(), 512);
+    assert_eq!(snap.tracks[511].index, 511);
+    assert_eq!(snap.tracks[511].name, "Channel 512");
+    assert_eq!(snap.tracks[511].volume_db, -12.3);
+    assert_eq!(snap.returns[0].volume_db, -6.5);
+    assert_eq!(snap.tracks[0].volume_db, SimulatedBackend::new().snapshot().tracks[0].volume_db);
+    assert_eq!(rig.live_meters().tracks.unwrap().len(), 512);
+    assert_eq!(SimulatedBackend::with_channels(0).snapshot().tracks.len(), 10);
+    assert_eq!(SimulatedBackend::with_channels(999).snapshot().tracks.len(), 512);
+}
+
+#[test]
 fn fader_law_and_eq_diagnostics() {
     assert_eq!(db_to_percent(-70.0), 0);
     assert_eq!(db_to_percent(0.0), 80);
@@ -571,6 +588,26 @@ async fn axum_http_workflow_lan_pin_and_als_export() {
         app.snapshot().tracks.iter().find(|t| t.name == "Pastor Mic").unwrap().monitoring,
         MonitorMode::In
     );
+
+    // A drag should only transfer the full session when the fader is released.
+    for preview in [true, false] {
+        let body = json!({
+            "cmd": "set_volume",
+            "args": { "track_index": pastor_idx, "db": -8.7, "preview": preview }
+        });
+        let response = router.clone().oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/live")
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        ).await.unwrap();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let data: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(data["result"]["volume_db"], -8.7);
+        assert_eq!(data.get("state").is_some(), !preview);
+    }
 
     // Exportable proposal -> valid gzipped .als download
     let create_prop = router

@@ -666,14 +666,62 @@ pub struct SimulatedBackend {
 
 impl SimulatedBackend {
     pub fn new() -> Self {
+        Self::with_channels(10)
+    }
+
+    // Build large practice sessions without adding hundreds of undo snapshots.
+    pub fn with_channels(channels: usize) -> Self {
+        let mut state = make_default_sunday_state();
+        for index in state.tracks.len()..channels.min(512) {
+            Self::append_track(&mut state, &format!("Channel {}", index + 1), TrackKind::Audio);
+        }
         Self {
             inner: Mutex::new(Inner {
-                state: make_default_sunday_state(),
+                state,
                 undo_stack: Vec::new(),
                 meter_acc: HashMap::new(),
                 started_at: Instant::now(),
             }),
         }
+    }
+
+    fn append_track(state: &mut SessionSnapshot, name: &str, kind: TrackKind) -> usize {
+        let folder = classify_folder(name);
+        let cname = folder_color(folder);
+        let sends = state
+            .returns
+            .iter()
+            .map(|r| SendLevel {
+                return_index: r.index,
+                return_name: r.name.clone(),
+                level_db: -70.0,
+            })
+            .collect();
+        let idx = state.tracks.len();
+        state.tracks.push(TrackState {
+            index: idx,
+            name: name.to_string(),
+            kind,
+            folder,
+            color: cname.to_string(),
+            color_rgb: color_rgb(cname).unwrap_or(0x737B87),
+            volume_db: 0.0,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            record_arm: false,
+            monitoring: MonitorMode::Off,
+            input: RoutingSide { route_type: "No Input".into(), channel: String::new() },
+            output: RoutingSide { route_type: "Master".into(), channel: String::new() },
+            sends,
+            devices: Vec::new(),
+            eq: None,
+            clips: Vec::new(),
+            meter: MeterReading::default(),
+            keeps_key: default_keeps_key(name),
+            is_live_input: false,
+        });
+        idx
     }
 
     pub fn new_empty() -> Self {
@@ -787,42 +835,7 @@ impl SessionBackend for SimulatedBackend {
     fn create_track(&self, name: &str, kind: TrackKind) -> Result<Value> {
         let mut g = self.lock();
         g.push_undo();
-        let folder = classify_folder(name);
-        let cname = folder_color(folder);
-        let sends = g
-            .state
-            .returns
-            .iter()
-            .map(|r| SendLevel {
-                return_index: r.index,
-                return_name: r.name.clone(),
-                level_db: -70.0,
-            })
-            .collect();
-        let idx = g.state.tracks.len();
-        g.state.tracks.push(TrackState {
-            index: idx,
-            name: name.to_string(),
-            kind,
-            folder,
-            color: cname.to_string(),
-            color_rgb: color_rgb(cname).unwrap_or(0x737B87),
-            volume_db: 0.0,
-            pan: 0.0,
-            mute: false,
-            solo: false,
-            record_arm: false,
-            monitoring: MonitorMode::Off,
-            input: RoutingSide { route_type: "No Input".into(), channel: String::new() },
-            output: RoutingSide { route_type: "Master".into(), channel: String::new() },
-            sends,
-            devices: Vec::new(),
-            eq: None,
-            clips: Vec::new(),
-            meter: MeterReading::default(),
-            keeps_key: default_keeps_key(name),
-            is_live_input: false,
-        });
+        let idx = Self::append_track(&mut g.state, name, kind);
         Ok(json!({ "index": idx, "name": name }))
     }
 

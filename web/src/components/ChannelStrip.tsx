@@ -3,180 +3,165 @@ import { dbToPercent, formatLevel, percentToDb } from "../api";
 import type { DiagnosticItem, MeterReading, ReturnState, TrackState } from "../types";
 
 interface Props {
+  id: string;
+  groupName: string;
   strip: TrackState | ReturnState;
-  isReturn?: boolean;
+  isReturn: boolean;
   colorHex: string;
   meter: MeterReading;
-  liveInputLabel?: string | null;
+  liveInputLabel?: string;
   liveInputActive?: boolean;
   selected: boolean;
   touched: boolean;
   issue?: DiagnosticItem;
   onSelect: () => void;
-  onVolume: (db: number) => void;
+  onVolume: (db: number, preview: boolean) => Promise<void>;
   onMute: (on: boolean) => void;
   onSolo: (on: boolean) => void;
 }
 
-const SEGMENTS = 14;
+const ticks = [6, 0, -5, -10, -20, -30, -40, -70];
+const warnings: Record<string, string> = {
+  click_on_main: "In room", live_mic_silent: "Mic off", eq_problem: "Tone",
+};
 
 export function ChannelStrip({
-  strip,
-  isReturn = false,
-  colorHex,
-  meter,
-  liveInputLabel = null,
-  liveInputActive = false,
-  selected,
-  touched,
-  issue,
-  onSelect,
-  onVolume,
-  onMute,
-  onSolo,
+  id, groupName, strip, isReturn, colorHex, meter, liveInputLabel, liveInputActive,
+  selected, touched, issue, onSelect, onVolume, onMute, onSolo,
 }: Props) {
-  const [dragPct, setDragPct] = useState<number | null>(null);
-  const lastSentAt = useRef<number>(0);
-  const pct = dragPct ?? dbToPercent(strip.volume_db);
-  const litSegs = Math.round(Math.min(1, meter.peak) * SEGMENTS);
+  const [editing, setEditing] = useState(false);
+  const [local, setLocal] = useState<number | null>(null);
+  const drag = useRef<number | null>(null);
+  const lastSent = useRef(0);
+  const inFlight = useRef(false);
+  const queued = useRef<number | null>(null);
+  const db = local ?? strip.volume_db;
+  const pct = dbToPercent(db);
+  const name = isReturn ? strip.name.replace(/^[A-Z]-/, "") : strip.name;
+  const label = `${id} ${name}`;
 
-  const track = !isReturn ? (strip as TrackState) : null;
-
-  let pillText = "";
-  let pillClass = "";
-  if (touched) {
-    pillText = "Updated";
-    pillClass = "changed";
+  let status = groupName === "Click & Playback" ? "Playback" : groupName;
+  let tone = "";
+  if (meter.clipping) {
+    status = "Clip";
+    tone = "warn";
   } else if (issue) {
-    pillClass = "warn";
-    if (issue.code === "click_on_main") pillText = "⚠ In Room";
-    else if (issue.code === "live_mic_silent") pillText = "⚠ Mic Off";
-    else if (issue.code === "eq_problem") pillText = "⚠ Tone";
-    else pillText = "⚠ Check";
-  } else if (isReturn) {
-    pillText = "Effect";
-  } else if (track?.output.type === "Ext. Out") {
-    pillText = "In-Ears";
-    pillClass = "iem";
+    status = warnings[issue.code] ?? "Check";
+    tone = "warn";
+  } else if (touched) {
+    status = "Updated";
+    tone = "changed";
+  } else if (strip.output.type === "Ext. Out") {
+    status = "In-ears";
+    tone = "iem";
   } else if (liveInputLabel) {
-    pillText = liveInputActive ? `● ${liveInputLabel}` : liveInputLabel;
-    pillClass = liveInputActive ? "live-in" : "";
-  } else if (track?.input.type === "Ext. In") {
-    pillText = `Mic ${track.input.channel}`;
-  } else {
-    pillText = "Track";
+    status = liveInputLabel;
+    tone = liveInputActive ? "live-in" : "";
+  } else if ("input" in strip && strip.input.type === "Ext. In") {
+    status = `Mic ${strip.input.channel}`;
   }
 
-  const displayName = isReturn ? strip.name.replace(/^[A-Z]-/, "") : strip.name;
-
-  const handleDragChange = (nextPct: number) => {
-    setDragPct(nextPct);
-    // Live throttled hardware glide (~15 Hz) so real Behringer/Yamaha/Ableton faders move smoothly in real time
-    const now = performance.now();
-    if (now - lastSentAt.current >= 65) {
-      lastSentAt.current = now;
-      onVolume(percentToDb(nextPct));
+  // Keep the last committed position behind any outstanding glide, even on a slow LAN.
+  async function send(value: number, preview = false) {
+    setLocal(value);
+    if (inFlight.current) {
+      if (!preview) queued.current = value;
+      return;
     }
-  };
+    inFlight.current = true;
+    try {
+      await onVolume(value, preview);
+      while (queued.current !== null) {
+        const final = queued.current;
+        queued.current = null;
+        await onVolume(final, false);
+      }
+    } finally {
+      inFlight.current = false;
+      if (drag.current === null) setLocal(null);
+    }
+  }
 
-  const commitDrag = (finalPct: number) => {
-    lastSentAt.current = performance.now();
-    onVolume(percentToDb(finalPct));
-    setDragPct(null);
-  };
+  function finishDrag() {
+    if (drag.current === null) return;
+    const value = drag.current;
+    drag.current = null;
+    void send(value);
+  }
 
   return (
-    <div
-      className={`strip ${selected ? "selected" : ""} ${touched ? "touched" : ""} ${
-        strip.mute ? "muted" : ""
-      } ${strip.solo ? "soloed" : ""}`}
-    >
-      <div className="strip-status-row">
-        <span className={`strip-pill ${pillClass}`} title={issue?.message ?? pillText}>
-          {pillText}
-        </span>
-      </div>
-
+    <div className={`strip${selected ? " selected" : ""}${strip.mute ? " muted" : ""}`}>
+      <button className="scribble-strip" style={{ borderColor: colorHex }} onClick={onSelect}
+        title={`Tone and routing · ${label} · ${groupName}`} aria-label={`Settings for ${label}`} aria-expanded={selected}>
+        <span className="channel-id mono">{id}</span>
+        <span className="channel-name">{name}</span>
+      </button>
+      <span className={`strip-pill ${tone}`} title={issue?.message ?? status}>{status}</span>
       <div className="strip-buttons">
-        <button
-          type="button"
-          className={`ms-btn ${strip.mute ? "mute-on" : ""}`}
-          aria-pressed={strip.mute}
-          onClick={() => onMute(!strip.mute)}
-          title={strip.mute ? `Unmute ${displayName}` : `Mute ${displayName}`}
-        >
-          Mute
-        </button>
-        <button
-          type="button"
-          className={`ms-btn ${strip.solo ? "solo-on" : ""}`}
-          aria-pressed={strip.solo}
-          onClick={() => onSolo(!strip.solo)}
-          title={strip.solo ? `Turn off Solo on ${displayName}` : `Listen to only ${displayName}`}
-        >
-          Solo
-        </button>
+        <button className="ms-btn" aria-pressed={strip.mute} aria-label={`Mute ${label}`} onClick={() => onMute(!strip.mute)}>Mute</button>
+        <button className="ms-btn" aria-pressed={strip.solo} aria-label={`Solo ${label}`} onClick={() => onSolo(!strip.solo)}>Solo</button>
       </div>
 
       <div className="fader-zone">
-        <div
-          className="fader-track-wrap"
-          onDoubleClick={() => commitDrag(80)}
-          title="Drag fader smoothly — double-click to snap to 80% (unity)"
-        >
-          <div className="fader-slot">
-            <div
-              className="fader-fill"
-              style={{
-                height: `${pct}%`,
-                transition: dragPct !== null ? "none" : undefined,
-              }}
-            />
-          </div>
-          <div className="fader-unity-tick" />
-          <div
-            className="fader-cap"
-            style={{
-              bottom: `${Math.max(4, Math.min(96, pct))}%`,
-              transition: dragPct !== null ? "none" : undefined,
+        <div className="fader-track-wrap">
+          {ticks.map((tick) => (
+            <span aria-hidden="true" className={`tick${tick === 0 ? " unity" : ""}`}
+              key={tick} style={{ bottom: `${dbToPercent(tick)}%` }}>
+              {tick === -70 ? "−∞" : tick === 6 ? "+6" : tick}
+            </span>
+          ))}
+          <div className="fader-slot"><div className="fader-fill" style={{ height: `${pct}%` }} /></div>
+          <div className="fader-cap" style={{ bottom: `${pct}%` }} />
+          <input type="range" className="fader-input-overlay" min={0} max={100} step="any" value={pct}
+            aria-label={`${label} volume`} aria-orientation="vertical" aria-valuetext={formatLevel(db)}
+            title="Double-click for 0 dB. Arrows adjust 0.1 dB, Shift + arrows adjust 1 dB."
+            onDoubleClick={() => void send(0)}
+            onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+            onChange={(e) => {
+              const next = Math.round(percentToDb(e.target.valueAsNumber) * 10) / 10;
+              drag.current = next;
+              setLocal(next);
+              const now = performance.now();
+              if (now - lastSent.current >= 65) {
+                lastSent.current = now;
+                void send(next, true);
+              }
+            }}
+            onLostPointerCapture={finishDrag} onPointerUp={finishDrag} onPointerCancel={finishDrag} onBlur={finishDrag}
+            onKeyDown={(e) => {
+              const step = e.shiftKey ? 1 : 0.1;
+              const moves: Record<string, number> = {
+                ArrowUp: db + step, ArrowRight: db + step, ArrowLeft: db - step, ArrowDown: db - step,
+                Home: -70, End: 6, PageUp: db + 5, PageDown: db - 5,
+              };
+              if (!Object.hasOwn(moves, e.key)) return;
+              e.preventDefault();
+              void send(Math.min(6, Math.max(-70, Math.round(moves[e.key] * 10) / 10)));
             }}
           />
-          <input
-            type="range"
-            min={0}
-            max={100}
-            step={1}
-            value={pct}
-            aria-label={`${displayName} volume`}
-            className="fader-input-overlay"
-            onChange={(e) => handleDragChange(Number(e.target.value))}
-            onPointerUp={(e) => commitDrag(Number((e.target as HTMLInputElement).value))}
-            onKeyUp={(e) => commitDrag(Number((e.target as HTMLInputElement).value))}
-          />
         </div>
-
         <div className="v-meter" aria-hidden="true">
-          {Array.from({ length: SEGMENTS }).map((_, i) => {
-            const lit = i < litSegs;
-            const cls = !lit ? "" : i >= SEGMENTS - 2 ? "lit-red" : i >= SEGMENTS - 4 ? "lit-amber" : "lit-green";
-            return <div key={i} className={`v-seg ${cls}`} />;
-          })}
+          <div style={{ clipPath: `inset(${100 - Math.max(0, Math.min(1, meter.peak)) * 100}% 0 0)` }} />
         </div>
       </div>
 
-      <div className="strip-readout mono">
-        {dragPct !== null ? (dragPct === 0 ? "Off" : `${dragPct}%`) : formatLevel(strip.volume_db)}
-      </div>
-
-      <button
-        type="button"
-        className="scribble-strip"
-        style={{ background: colorHex }}
-        onClick={onSelect}
-        title={`Tap to adjust ${displayName} tone, balance, reverb, or routing`}
-      >
-        {displayName}
-      </button>
+      {editing ? (
+        <input className="strip-readout mono" type="number" min={-70} max={6} step={0.1} required
+          aria-label={`Set ${label} in dB`} defaultValue={db.toFixed(1)} autoFocus
+          onFocus={(e) => e.target.select()} onBlur={() => setEditing(false)}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") setEditing(false);
+            if (e.key === "Enter" && e.currentTarget.reportValidity()) {
+              void send(e.currentTarget.valueAsNumber);
+              setEditing(false);
+            }
+          }}/>
+      ) : (
+        <button className="strip-readout mono" aria-label={`Edit ${label} level, ${formatLevel(db)}`}
+          title={`${Math.round(pct)}% · Enter −70 to +6 dB, then press Enter`} onClick={() => setEditing(true)}>
+          {formatLevel(db)}
+        </button>
+      )}
     </div>
   );
 }

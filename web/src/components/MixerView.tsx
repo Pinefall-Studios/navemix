@@ -1,12 +1,14 @@
-import { useState } from "react";
-import type { AppStatePayload, DiagnosticItem, LiveMetersFrame, MeterReading } from "../types";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { AppStatePayload, LiveMetersFrame, MeterReading } from "../types";
+import { bankFor, channelsFor, filters, findChannels, type Filter } from "../mixer";
 import { ChannelDrawer } from "./ChannelDrawer";
 import { ChannelStrip } from "./ChannelStrip";
 
 interface Props {
+  hidden: boolean;
   state: AppStatePayload;
   meters: LiveMetersFrame | null;
-  onCmd: (cmd: string, args: Record<string, unknown>) => void;
+  onCmd: (cmd: string, args: Record<string, unknown>) => Promise<void>;
   onPickSongMix: (song: string | null) => void;
   onMoveFolder: (track: string, folder: string) => void;
   onSetTrackKey: (track: string, follows: boolean) => void;
@@ -17,6 +19,7 @@ interface Props {
 const ZERO_METER: MeterReading = { peak: 0, average: 0, clipping: false };
 
 export function MixerView({
+  hidden,
   state,
   meters,
   onCmd,
@@ -26,158 +29,171 @@ export function MixerView({
   onOpenCheckpoints,
   onOpenAudioSettings,
 }: Props) {
-  const [selected, setSelected] = useState<{ kind: "track" | "return"; index: number } | null>(null);
-  const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [selected, setSelected] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [group, setGroup] = useState("");
+  const [filter, setFilter] = useState<Filter>("All");
+  const [anchor, setAnchor] = useState(0);
+  const [size, setSize] = useState(8);
+  const board = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
 
-  const touchedSet = new Set(state.touched.map((s) => s.toLowerCase()));
-  const liveSourceByTrack = new Map<string, { label: string; active: boolean }>();
-  for (const src of state.audio_inputs?.sources ?? []) {
-    if (src.route_to_track) {
-      const m = meters?.audio_inputs?.find((r) => r.source_id === src.id);
-      const active = Boolean(m ? m.active : src.active) && src.enabled && !src.muted;
-      liveSourceByTrack.set(src.route_to_track.toLowerCase(), {
-        label: src.label.length > 10 ? `${src.label.slice(0, 9)}…` : src.label,
-        active,
-      });
-    }
-  }
-  const issueByTrack = new Map<string, DiagnosticItem>();
-  for (const d of state.diagnostics) {
-    const key = d.track.toLowerCase();
-    const existing = issueByTrack.get(key);
-    if (!existing || (d.severity === "critical" && existing.severity !== "critical")) {
-      issueByTrack.set(key, d);
-    }
-  }
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(([entry]) => {
+      const width = entry.contentRect.width;
+      if (width) setSize(Math.max(1, Math.floor(width / (width < 500 ? 92 : 100))));
+    });
+    observer.observe(board.current!);
+    return () => observer.disconnect();
+  }, []);
 
-  const selectedStrip =
-    selected?.kind === "track"
-      ? state.live.tracks[selected.index]
-      : selected?.kind === "return"
-        ? state.live.returns[selected.index]
-        : null;
-
+  const channels = useMemo(() => channelsFor(state), [state]);
+  const { matches, counts } = useMemo(
+    () => findChannels(channels, query, group, filter), [channels, query, group, filter],
+  );
+  const { page, pages, start, end } = bankFor(matches.length, size, anchor);
+  const bank = matches.slice(start, end);
+  const current = !hidden && bank.find((channel) => channel.key === selected);
+  const inputMeters = new Map(meters?.audio_inputs?.map((m) => [m.source_id, m]));
   const activeSong = state.song_mix.song;
-  const cpCount = activeSong ? state.song_mix.songs[activeSong]?.checkpoints.length || 0 : 0;
+  const cpCount = activeSong ? state.song_mix.songs[activeSong]?.checkpoints.length ?? 0 : 0;
+  const reset = () => {
+    setQuery("");
+    setGroup("");
+    setFilter("All");
+    setAnchor(0);
+  };
 
+  useEffect(() => {
+    if (selected && !current) setSelected(null);
+    if (anchor >= matches.length) setAnchor(start);
+  }, [selected, current, anchor, matches.length, start]);
+
+  useEffect(() => {
+    function handleKey(event: KeyboardEvent) {
+      if (event.ctrlKey || event.metaKey || event.altKey || event.defaultPrevented ||
+          !board.current?.offsetWidth || document.querySelector('.modal-backdrop, [role="dialog"], dialog[open]') ||
+          (event.target instanceof HTMLElement && event.target.closest("input, textarea, select, [contenteditable]"))) return;
+      if (selected && event.key !== "Escape") return;
+      if (event.key === "/") {
+        search.current?.focus();
+        search.current?.select();
+      } else if (event.key === "Escape" && selected) setSelected(null);
+      else if (event.key === "PageDown" && page + 1 < pages) setAnchor(start + size);
+      else if (event.key === "PageUp" && page > 0) setAnchor(start - size);
+      else return;
+      event.preventDefault();
+    }
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [page, pages, size, start, selected]);
+
+  const ranges = useMemo(() => Array.from({ length: pages }, (_, n) => (
+    <option key={n} value={n}>{n * size + 1}–{Math.min((n + 1) * size, matches.length)} of {matches.length}</option>
+  )), [pages, size, matches.length]);
+
+  if (hidden) return <div hidden ref={board} />;
   return (
-    <div className="tab-content">
-      <div className="song-mix-bar">
-        <div className="song-mix-left">
-          <span style={{ color: "var(--ink-secondary)", fontWeight: 600 }}>Mixing for:</span>
-          <select
-            className="select-dark"
-            value={activeSong ?? ""}
-            onChange={(e) => onPickSongMix(e.target.value || null)}
-          >
+    <div className="tab-content mixer" ref={board}>
+      <div className="board-tools">
+        <label className="channel-search">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+            <circle cx="8.5" cy="8.5" r="5.8"/><path d="m13 13 5 5"/>
+          </svg>
+          <input ref={search} type="search" placeholder="Name or #" aria-label="Find channel by name or number"
+            aria-keyshortcuts="/" value={query}
+            onChange={(e) => { setQuery(e.target.value); setAnchor(0); }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") { setQuery(""); setAnchor(0); e.currentTarget.blur(); }
+            }} />
+          {!query && <kbd>/</kbd>}
+        </label>
+        <select className="select-dark" aria-label="Channel group" value={group}
+          onChange={(e) => { setGroup(e.target.value); setAnchor(0); }}>
+          <option value="">All groups</option>
+          {state.folders.map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}
+          <option value="returns">Room effects</option>
+        </select>
+        <label className="song-choice" title={activeSong ? `Mix changes save automatically for ${activeSong}` : "Shared mix"}>
+          Mix
+          <select className="select-dark" value={activeSong ?? ""}
+            onChange={(e) => onPickSongMix(e.target.value || null)}>
             <option value="">All songs (shared)</option>
             {state.live.scenes.map((sc) => (
-              <option key={sc.index} value={sc.name}>
-                {sc.index + 1}. {sc.name}
-              </option>
+              <option key={sc.index} value={sc.name}>{sc.index + 1}. {sc.name}</option>
             ))}
           </select>
-          {activeSong && (
-            <span style={{ fontSize: 12.5, color: "#fcd34d" }}>
-              Saving mix automatically for <strong>{activeSong}</strong>
-            </span>
-          )}
-        </div>
-
-        <button
-          type="button"
-          className="btn btn-sm"
-          onClick={onOpenCheckpoints}
-          disabled={state.live.scenes.length === 0}
-        >
-          Snapshots {cpCount > 0 ? `(${cpCount})` : ""}
+        </label>
+        <button type="button" className="btn btn-sm" onClick={onOpenCheckpoints}
+          disabled={state.live.scenes.length === 0}>
+          Snapshots{cpCount > 0 && ` (${cpCount})`}
         </button>
       </div>
 
-      <div className="mixer-bank">
-        {state.folders.map((folder) => {
-          const groupTracks = state.live.tracks.filter((t) => t.folder === folder.key);
-          if (groupTracks.length === 0) return null;
-          const isFolded = !!collapsed[folder.key];
-          return (
-            <div key={folder.key} className="folder-group">
-              <button
-                type="button"
-                className="folder-header"
-                onClick={() => setCollapsed((c) => ({ ...c, [folder.key]: !c[folder.key] }))}
-              >
-                <span>
-                  {folder.label} ({groupTracks.length})
-                </span>
-                <span>{isFolded ? "▸" : "▾"}</span>
-              </button>
-              {!isFolded && (
-                <div className="folder-strips">
-                  {groupTracks.map((tr) => {
-                    const liveSrc = liveSourceByTrack.get(tr.name.toLowerCase());
-                    return (
-                      <ChannelStrip
-                        key={tr.index}
-                        strip={tr}
-                        colorHex={state.colors[tr.color] || "#737b87"}
-                        meter={meters?.tracks?.[tr.index] ?? tr.meter ?? ZERO_METER}
-                        liveInputLabel={liveSrc?.label ?? null}
-                        liveInputActive={liveSrc?.active ?? false}
-                        selected={selected?.kind === "track" && selected.index === tr.index}
-                        touched={touchedSet.has(tr.name.toLowerCase())}
-                        issue={issueByTrack.get(tr.name.toLowerCase())}
-                        onSelect={() => setSelected({ kind: "track", index: tr.index })}
-                        onVolume={(db) => onCmd("set_volume", { track_index: tr.index, db })}
-                        onMute={(on) => onCmd("set_mute", { track_index: tr.index, on })}
-                        onSolo={(on) => onCmd("set_solo", { track_index: tr.index, on })}
-                      />
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          );
-        })}
-
-        {state.live.returns.length > 0 && (
-          <div className="folder-group">
-            <button
-              type="button"
-              className="folder-header"
-              onClick={() => setCollapsed((c) => ({ ...c, returns: !c.returns }))}
-            >
-              <span>Room Effects ({state.live.returns.length})</span>
-              <span>{collapsed.returns ? "▸" : "▾"}</span>
+      <div className="bank-tools">
+        <div className="channel-filters" role="group" aria-label="Channel filters">
+          {filters.map((item) => (
+            <button key={item} type="button" aria-pressed={filter === item}
+              onClick={() => { setFilter(filter === item ? "All" : item); setAnchor(0); }}>
+              {item} <span className="mono">{counts[item]}</span>
             </button>
-            {!collapsed.returns && (
-              <div className="folder-strips">
-                {state.live.returns.map((ret) => (
-                  <ChannelStrip
-                    key={ret.index}
-                    strip={ret}
-                    isReturn
-                    colorHex={state.colors[ret.color] || "#7359b8"}
-                    meter={meters?.returns?.[ret.index] ?? ret.meter ?? ZERO_METER}
-                    selected={selected?.kind === "return" && selected.index === ret.index}
-                    touched={touchedSet.has(ret.name.toLowerCase())}
-                    issue={issueByTrack.get(ret.name.toLowerCase())}
-                    onSelect={() => setSelected({ kind: "return", index: ret.index })}
-                    onVolume={(db) => onCmd("set_volume", { track_index: ret.index, db, is_return: true })}
-                    onMute={(on) => onCmd("set_mute", { track_index: ret.index, on, is_return: true })}
-                    onSolo={(on) => onCmd("set_solo", { track_index: ret.index, on, is_return: true })}
-                  />
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+          ))}
+        </div>
+        <div className="bank-nav">
+          {(query || group || filter !== "All") && <button className="clear-filters" onClick={reset}>Clear</button>}
+          <button disabled={!page} aria-label="Previous bank" title="Previous bank (Page Up)" onClick={() => setAnchor(start - size)}>
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" /></svg>
+          </button>
+          <select className="select-dark mono" aria-label="Jump to channel bank" value={page}
+            disabled={pages <= 1} onChange={(e) => setAnchor(Number(e.target.value) * size)}>
+            {ranges}
+            {!pages && <option value={0}>0 results</option>}
+          </select>
+          <button disabled={page + 1 >= pages} aria-label="Next bank" title="Next bank (Page Down)" onClick={() => setAnchor(start + size)}>
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg>
+          </button>
+        </div>
       </div>
 
-      {selectedStrip && selected ? (
+      {bank.length ? (
+        <div className="mixer-bank" style={{ gridTemplateColumns: `repeat(${size}, minmax(0, 1fr))` }}>
+          {bank.map(({ strip, isReturn, key, id, source, issue, touched, groupName }) => {
+            const addr = { track_index: strip.index, is_return: isReturn };
+            const readings = isReturn ? meters?.returns : meters?.tracks;
+            return (
+              <ChannelStrip
+                key={key}
+                id={id}
+                groupName={groupName}
+                strip={strip}
+                isReturn={isReturn}
+                colorHex={state.colors[strip.color] || "#737b87"}
+                meter={readings?.[strip.index] ?? strip.meter ?? ZERO_METER}
+                liveInputLabel={source?.label}
+                liveInputActive={source?.enabled && !source.muted && (inputMeters.get(source.id)?.active ?? source.active)}
+                selected={key === selected}
+                touched={touched}
+                issue={issue}
+                onSelect={() => setSelected(selected === key ? null : key)}
+                onVolume={(db, preview) => onCmd("set_volume", { ...addr, db, preview })}
+                onMute={(on) => onCmd("set_mute", { ...addr, on })}
+                onSolo={(on) => onCmd("set_solo", { ...addr, on })}
+              />
+            );
+          })}
+        </div>
+      ) : (
+        <div className="empty-bank">
+          {channels.length ? <>No matching channels<button className="btn" onClick={reset}>Show all channels</button></> : "No channels connected"}
+        </div>
+      )}
+
+      {current ? (
         <ChannelDrawer
+          key={current.key}
           state={state}
-          strip={selectedStrip}
-          isReturn={selected.kind === "return"}
+          strip={current.strip}
+          isReturn={current.isReturn}
           audioInputMeters={meters?.audio_inputs}
           onCmd={onCmd}
           onMoveFolder={onMoveFolder}
@@ -187,8 +203,8 @@ export function MixerView({
         />
       ) : (
         <div className="mixer-hint-bar">
-          <span>Tip: Tap any colored channel name to adjust tone, reverb, balance, or in-ear routing.</span>
-          <span className="mono">{state.live.tracks.length} channels</span>
+          <span>Tap a name for tone and routing. Tap a level to enter dB.</span>
+          <span>{state.live.tracks.length} channels · {state.live.returns.length} returns</span>
         </div>
       )}
     </div>

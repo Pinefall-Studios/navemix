@@ -58,18 +58,10 @@ export function ChannelDrawer({
   return (
     <div className="channel-drawer" aria-label={`${strip.name} settings`}>
       <div className="drawer-header">
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <span
-            style={{
-              width: 14,
-              height: 14,
-              borderRadius: 4,
-              background: state.colors[strip.color] || "#737b87",
-              display: "inline-block",
-            }}
-          />
+        <div className="drawer-title">
+          <span className="mono">{"letter" in strip ? `FX ${strip.letter}` : `#${idx + 1}`}</span>
           <strong style={{ fontSize: 16 }}>{isReturn ? strip.name.replace(/^[A-Z]-/, "") : strip.name}</strong>
-          <span className="status-pill mono">Level {formatLevel(strip.volume_db)}</span>
+          <span className="status-pill mono">{formatLevel(strip.volume_db)}</span>
         </div>
         <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
           Done ✕
@@ -301,7 +293,7 @@ export function ChannelDrawer({
             <>
               <h4>Room Reverb &amp; Delay</h4>
               {track.sends.map((s) => {
-                const spct = dbToPercent(s.level_db);
+                const spct = Math.round(dbToPercent(s.level_db));
                 return (
                   <div key={s.return_index} className="field-row">
                     <span>{s.return_name.replace(/^[A-Z]-/, "")}</span>

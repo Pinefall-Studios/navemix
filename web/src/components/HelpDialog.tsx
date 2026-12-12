@@ -43,10 +43,11 @@ export function HelpDialog({ onClose }: Props) {
           <div className="help-step">
             <div className="help-num">3</div>
             <div>
-              <strong>Tap any colored channel label to tweak it</strong>
+              <strong>Find and adjust a channel</strong>
               <p>
-                Open any channel to switch it between Main Speakers and In-Ears, turn a live mic on, use one-tap Tone
-                fixes, or adjust room reverb.
+                Press <kbd>/</kbd> to search by name or number, or use Page Up and Page Down to switch banks.
+                Tap a name for routing and tone. Tap the level, type a value from −70 to +6 dB, and press Enter.
+                With a fader focused, arrows adjust 0.1 dB and Shift + arrows adjust 1 dB.
               </p>
             </div>
           </div>

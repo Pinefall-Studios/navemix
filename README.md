@@ -28,7 +28,7 @@ Tell the assistant **“The lead vocal is getting buried.”** It shows a *Chang
 
 Start with the **Practice Rig**. You don't need a mixer, microphone, Ableton Live, or an AI account.
 
-Install [Git](https://git-scm.com/downloads), [stable Rust with Cargo](https://rustup.rs/), and [Node.js](https://nodejs.org/en/download) with npm. Use Node 22 or newer. On macOS, install the Xcode Command Line Tools. On Debian or Ubuntu, install the native build tools and [ALSA development files](https://github.com/RustAudio/cpal#linux-build-dependencies) with `sudo apt install build-essential pkg-config libasound2-dev`.
+Install [Git](https://git-scm.com/downloads), [stable Rust with Cargo](https://rustup.rs/), and [Node.js](https://nodejs.org/en/download) with npm. Use Node 22.6 or newer. On macOS, install the Xcode Command Line Tools. On Debian or Ubuntu, install the native build tools and [ALSA development files](https://github.com/RustAudio/cpal#linux-build-dependencies) with `sudo apt install build-essential pkg-config libasound2-dev`.
 
 Run these commands in a terminal. The first build downloads dependencies.
 
@@ -56,6 +56,18 @@ The Practice Rig simulates the board and meters. **Play** changes the simulated 
 > **Before connecting a live rig**
 >
 > Chat proposals wait for approval. Manual controls, MIDI commands, snapshot restores, and **Auto-Fix Whole Mix** can change the mix immediately. Auto-Fix saves before and after snapshots. A snapshot covers level, pan, mute, sends, and EQ by track name. Keep a separate scene or set backup on the desk or in Live for routing and other settings.
+
+### Working with a large board
+
+Open **Settings → Sound Console → Practice Rig**, choose **Practice channels**, then **Connect & Save**. This starts a fresh set with 10 to 512 input channels and two effects returns. Channels after 10 start empty. Connected desks retain their own channel limits.
+
+| Task | Control |
+| --- | --- |
+| Find a channel | Press `/` and type a name or exact channel number such as `#512`. Combine a group with **Issues**, **Muted**, or **Soloed**. **Clear** restores the full board. |
+| Move between banks | Use the arrows, range menu, or **Page Up** and **Page Down** outside an input. The board fits a bank to the available width. The panel button beside **Sound Board** hides the assistant for more space. |
+| Set a level | Select the dB readout, type a value from −70 (off) to +6, and press **Enter**. **Escape** cancels. Double-click a fader to return to 0 dB. |
+| Fine-tune a fader | Focus the slider and use the arrow keys for 0.1 dB steps, or hold **Shift** for 1 dB steps. |
+| Adjust a channel | Select its name to open tone, routing, and send controls. **Done** returns to the board. |
 
 ## Audio inputs
 
@@ -212,6 +224,7 @@ Before submitting a pull request, add a regression test for behavior changes and
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 cargo run --locked -- eval
+npm test --prefix web
 npm run build --prefix web
 ```
 

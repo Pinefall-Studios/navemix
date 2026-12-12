@@ -240,8 +240,11 @@ async fn post_live(State(s): State<ServerState>, Json(body): Json<LiveCmdBody>) 
     let app = Arc::clone(&s.app);
     let cmd = body.cmd;
     let args = body.args;
+    // A moving fader only needs acknowledgement. Publish the full board on release.
+    let preview = cmd == "set_volume" && args["preview"] == true;
     let res = tokio::task::spawn_blocking(move || app.direct_command(&cmd, &args)).await;
     match res {
+        Ok(Ok(result)) if preview => Json(json!({ "result": result })).into_response(),
         Ok(Ok(result)) => {
             s.app.conversation.feed().emit("sync", json!({ "source": "ui" }));
             Json(json!({ "result": result, "state": s.app.state_payload() })).into_response()
