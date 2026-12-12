@@ -85,7 +85,7 @@ For example, the first action from the built-in assistant is equivalent to the f
 | Reading measurements or remembering a room fact | Can happen during chat without a mix approval. Check saved facts in **Room**. |
 | Fader, mute, solo, routing or MIDI command | Immediately, as supported by the selected adapter. |
 | Selecting a saved song mix or restoring a snapshot | Can recall settings immediately. Restore first saves the current track mix as **Auto-save before restore**. |
-| **Auto-Fix Whole Mix** | Runs an automatic pass without individual Change Slip approvals. |
+| **Auto-Fix Whole Mix** | Asks for confirmation in the app, then runs an automatic pass without individual Change Slip approvals. |
 
 [Auto-Fix](../src/ai/expert.rs) saves a starting snapshot, groups channels by role, and asks the selected provider to coordinate corrections. It checks the actions against the assigned channels, applies accepted steps and reassesses the session for up to three rounds. If it applies changes, it saves an **After expert mode** snapshot. Rehearse this workflow before using it on a connected rig.
 

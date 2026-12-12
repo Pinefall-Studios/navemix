@@ -35,7 +35,7 @@ export function HelpDialog({ onClose }: Props) {
               <strong>Review the Change Slip</strong>
               <p>
                 Check each suggestion and press{" "}
-                <strong>Apply</strong> when ready — or press <strong>Undo</strong> anytime.
+                <strong>Apply</strong> when ready. Select <strong>Not now</strong> to skip the changes.
               </p>
             </div>
           </div>
@@ -57,8 +57,7 @@ export function HelpDialog({ onClose }: Props) {
             <div>
               <strong>Run Auto-Fix Whole Mix</strong>
               <p>
-                Auto-Fix applies changes immediately. You can restore the previous mix under{" "}
-                <strong>Snapshots</strong>.
+                Confirm Auto-Fix to apply changes immediately. <strong>Snapshots</strong> can restore levels, pan, mute, sends and EQ. Verify routing and monitoring separately.
               </p>
             </div>
           </div>

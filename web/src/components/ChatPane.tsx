@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from "react";
-import type { AppStatePayload, DiagnosticItem, ProposalRecord } from "../types";
+import type { AppStatePayload, ProposalRecord } from "../types";
+import { soundCheck } from "../mixer";
 import { ChangeSlip } from "./ChangeSlip";
 import { RichText } from "./RichText";
 
 interface Props {
   state: AppStatePayload;
   streamingText: string;
-  streamingThinking: string;
   streamingTool: string;
   sending: boolean;
-  onSend: (msg: string) => void;
+  onSend: (msg: string) => Promise<boolean>;
+  onShowIssues: () => void;
   onApply: (id: string) => void;
   onDismiss: (id: string) => void;
   onAutoFix: (goal: string) => void;
@@ -20,37 +21,17 @@ interface Props {
 
 const STARTERS = [
   "The lead vocal is getting buried",
-  "The acoustic guitar sounds harsh and boxy",
+  "Is the drum gain too high?",
   "Transpose Goodness of God down 2 half steps",
 ];
-
-function summarizeDiagnostics(items: DiagnosticItem[]): string[] {
-  const seen = new Set<string>();
-  const out: string[] = [];
-  for (const d of items) {
-    const key = `${d.code}:${d.track}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    if (d.code === "click_on_main") {
-      out.push(`${d.track} is going to the Main speakers (the room will hear it).`);
-    } else if (d.code === "live_mic_silent") {
-      out.push(`${d.track} is turned off — turn monitoring on so the mic works.`);
-    } else if (d.code === "eq_problem") {
-      out.push(`${d.track} has an uneven EQ curve that needs smoothing.`);
-    } else {
-      out.push(d.message);
-    }
-  }
-  return out;
-}
 
 export function ChatPane({
   state,
   streamingText,
-  streamingThinking,
   streamingTool,
   sending,
   onSend,
+  onShowIssues,
   onApply,
   onDismiss,
   onAutoFix,
@@ -60,6 +41,9 @@ export function ChatPane({
 }: Props) {
   const [draft, setDraft] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  const autoFix = useRef<HTMLDialogElement>(null);
+  const composer = useRef<HTMLTextAreaElement>(null);
   const logRef = useRef<HTMLDivElement>(null);
 
   const dockedProposal: ProposalRecord | undefined = [...state.proposal_order]
@@ -67,7 +51,8 @@ export function ChatPane({
     .map((id) => state.proposals[id])
     .find((p) => p && (p.status === "pending" || p.status === "applying"));
 
-  const diagSummary = summarizeDiagnostics(state.diagnostics);
+  const diagSummary = soundCheck(state.diagnostics);
+  const needsProvider = state.ai.is_demo && state.live.backend !== "simulated";
   const hasCritical = state.diagnostics.some((d) => d.severity === "critical");
 
   useEffect(() => {
@@ -76,11 +61,13 @@ export function ChatPane({
     }
   }, [state.chat.length, streamingText, dockedProposal?.id]);
 
-  const submit = () => {
+  const submit = async () => {
     const clean = draft.trim();
     if (!clean || sending || state.busy) return;
-    setDraft("");
-    onSend(clean);
+    if (await onSend(clean)) setDraft("");
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) composer.current?.focus();
+    });
   };
 
   return (
@@ -108,7 +95,7 @@ export function ChatPane({
           <span className="ai-switch-pill">Switch ▾</span>
         </button>
 
-        {state.chat.length > 0 &&
+        {state.chat.length > 0 && !sending && !state.busy && !state.applying &&
           (confirmClear ? (
             <div style={{ display: "flex", gap: 4 }}>
               <button
@@ -135,42 +122,31 @@ export function ChatPane({
       {diagSummary.length > 0 && !dockedProposal && (
         <div className={`sunday-check-card ${hasCritical ? "critical" : ""}`}>
           <div className="sunday-check-head">
-            <span>
-              {hasCritical ? "⚠ Before Sunday starts" : "Sunday sound check"} ({diagSummary.length})
-            </span>
+            <span>{hasCritical ? "Check before playback" : "Sound check"}</span>
+            <button type="button" className="check-toggle" aria-expanded={showAll}
+              onClick={() => setShowAll(!showAll)}>
+              {showAll ? "Show less" : `All issues (${diagSummary.length})`}
+            </button>
           </div>
           <ul className="sunday-check-list">
-            {diagSummary.slice(0, 3).map((line, i) => (
-              <li key={i}>{line}</li>
-            ))}
+            {diagSummary.slice(0, showAll ? undefined : 1).map((line, i) => <li key={i}>{line}</li>)}
           </ul>
           <div className="sunday-check-actions">
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={sending || state.busy}
-              onClick={() => onSend("Check the set for Sunday problems and fix anything unsafe")}
-            >
+            <button type="button" className="btn btn-sm" onClick={onShowIssues}>Show channels</button>
+            <button type="button" className="btn btn-primary btn-sm" disabled={sending || state.busy}
+              onClick={() => onSend("Check the set for Sunday problems and propose targeted fixes for the flagged channels.")}>
               Suggest fixes
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={sending || state.busy || !state.live.connected}
-              onClick={() => onAutoFix("Fix all Sunday safety issues, vocal balance, and harsh EQ")}
-            >
-              Auto-Fix all
             </button>
           </div>
         </div>
       )}
 
-      <div className="chat-log" ref={logRef}>
+      <div className="chat-log" ref={logRef} role="log" aria-label="Mix conversation">
         {state.chat.length === 0 && !sending && (
           <div className="welcome-card">
             <h2>What do you hear?</h2>
             <p>
-              Tell NaveMix what sounds off. Review the suggested changes, then press <strong>Apply</strong> when you’re ready.
+              {state.ai.is_demo ? "Offline practice uses built-in rules. Ask about a channel or request a fader move." : "Ask about a channel or describe what you hear."} Review changes before you press <strong>Apply</strong>.
             </p>
             <div className="starter-list">
               {STARTERS.map((prompt) => (
@@ -205,18 +181,12 @@ export function ChatPane({
                     : entry.role === "note"
                       ? "Saved to Room"
                       : entry.role === "heard"
-                        ? "Listened to Files"
+                        ? "Audio check"
                         : "NaveMix"}
               </div>
               <div className="turn-body">
                 <RichText text={entry.text} />
               </div>
-              {entry.thinking && (
-                <details className="thinking-details">
-                  <summary>How I worked this out</summary>
-                  <pre>{entry.thinking}</pre>
-                </details>
-              )}
               {prop && !isDocked && (
                 <ChangeSlip
                   proposal={prop}
@@ -235,6 +205,8 @@ export function ChatPane({
               <span className="lamp amber" />
               {streamingTool === "propose_changes"
                 ? "Writing up your Change Slip…"
+                : streamingTool === "listen_to_live_inputs" || streamingTool === "listen_to_stems"
+                  ? "Checking audio measurements…"
                 : streamingTool === "remember"
                   ? "Saving to Room Memory…"
                   : "Thinking…"}
@@ -243,12 +215,6 @@ export function ChatPane({
               <div className="turn-body">
                 <RichText text={streamingText} />
               </div>
-            )}
-            {streamingThinking && (
-              <details className="thinking-details" open>
-                <summary>Working it out…</summary>
-                <pre>{streamingThinking}</pre>
-              </details>
             )}
           </div>
         )}
@@ -272,12 +238,14 @@ export function ChatPane({
       <div className="composer">
         <div className="composer-row">
           <textarea
+            ref={composer}
+            aria-label="Ask about a channel or song"
             placeholder="Ask about a channel or song…"
             value={draft}
             disabled={sending || state.busy}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter" && !e.shiftKey) {
+              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 submit();
               }
@@ -305,18 +273,24 @@ export function ChatPane({
           <button
             type="button"
             className="btn btn-sm btn-autofix"
-            disabled={sending || state.busy || !state.live.connected}
-            onClick={() => {
-              const goal = draft.trim();
-              setDraft("");
-              onAutoFix(goal);
-            }}
-            title="Balances all channels safely in one pass and saves Before/After snapshots so you can undo anytime"
+            disabled={sending || state.busy || !state.live.connected || !!dockedProposal}
+            onClick={() => needsProvider ? onOpenAISettings() : autoFix.current?.showModal()}
+            title={dockedProposal ? "Finish reviewing the current slip first" : "Review how Auto-Fix changes the whole mix"}
           >
-            ✦ Auto-Fix Whole Mix
+            {needsProvider ? "Connect AI for Auto-Fix" : "Auto-Fix Whole Mix…"}
           </button>
         </div>
       </div>
+      <dialog ref={autoFix} className="modal-card auto-fix-dialog" aria-labelledby="auto-fix-title">
+        <h3 id="auto-fix-title">Apply Auto-Fix to the whole mix?</h3>
+        <p>This can change live levels, EQ, monitoring and routing immediately, without a Change Slip.</p>
+        <p>A snapshot saves levels, pan, mute, sends and EQ. It cannot restore routing or monitoring.</p>
+        <form method="dialog">
+          <button type="submit" className="btn">Cancel</button>
+          <button type="button" className="btn btn-primary" disabled={sending || state.busy || !state.live.connected || !!dockedProposal}
+            onClick={() => { autoFix.current?.close(); onAutoFix(""); }}>Apply Auto-Fix now</button>
+        </form>
+      </dialog>
     </section>
   );
 }

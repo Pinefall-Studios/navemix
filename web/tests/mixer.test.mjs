@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { dbToPercent, formatLevel, percentToDb } from "../src/api.ts";
-import { bankFor, channelsFor, findChannels } from "../src/mixer.ts";
+import { bankFor, channelsFor, findChannels, soundCheck } from "../src/mixer.ts";
 
 const channels = channelsFor({
   live: {
@@ -61,4 +61,15 @@ test("the fader law keeps every tenth of a dB through the round trip", () => {
   assert.equal(formatLevel(-70), "Off");
   assert.equal(formatLevel(0), "0.0 dB");
   assert.equal(formatLevel(1.1), "+1.1 dB");
+});
+
+test("sound check prioritizes a late critical route without mutating the board", () => {
+  const items = Array.from({length: 512}, (_, n) => ({
+    severity: "warning", code: "eq_problem", track: `Vocal ${n}`, message: "Missing low cut",
+  }));
+  items.push(items[0], {severity: "critical", code: "click_on_main", track: "Click"});
+  const lines = soundCheck(items);
+  assert.equal(lines.length, 513);
+  assert.match(lines[0], /Click.*Main/);
+  assert.equal(items[0].track, "Vocal 0");
 });

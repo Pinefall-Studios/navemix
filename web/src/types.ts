@@ -150,7 +150,7 @@ export interface ProposalStep {
 export interface ProposalRecord {
   id: string;
   created_at: string;
-  status: "pending" | "applying" | "applied" | "dismissed" | "exported" | "superseded";
+  status: "pending" | "applying" | "incomplete" | "applied" | "dismissed" | "exported" | "superseded";
   agent: string | null;
   summary: string;
   steps: ProposalStep[];

@@ -301,6 +301,7 @@ impl NaveMixApp {
 
     pub fn set_backend(&self, next: Arc<dyn SessionBackend>) {
         *self.backend.write().unwrap_or_else(|e| e.into_inner()) = next;
+        self.conversation.invalidate_pending("The console changed.");
     }
 
     pub fn snapshot(&self) -> SessionSnapshot {
@@ -518,6 +519,7 @@ impl NaveMixApp {
         raw_actions: &[Value],
         say: Option<&str>,
     ) -> Result<ProposalRecord> {
+        let _operation = self.conversation.begin_operation()?;
         let snap = self.snapshot();
         let summary = say.unwrap_or("");
         let prop = self
@@ -536,6 +538,7 @@ impl NaveMixApp {
     }
 
     pub async fn apply_proposal(self: &Arc<Self>, proposal_id: &str) -> Result<ProposalRecord> {
+        let _operation = self.conversation.begin_operation()?;
         let prop = self
             .conversation
             .get_proposal(proposal_id)
@@ -601,8 +604,12 @@ impl NaveMixApp {
                 }
             })
         })
-        .await
-        .map_err(|e| NaveMixError::Internal(format!("Proposal execution task failed: {e}")))?;
+        .await;
+        *self.applying.write().unwrap_or_else(|e| e.into_inner()) = None;
+        let outcomes = outcomes.map_err(|e| {
+            self.conversation.update_proposal_status(proposal_id, ProposalStatus::Incomplete);
+            NaveMixError::Internal(format!("Execution interrupted. Check the board before retrying. {e}"))
+        })?;
 
         for (idx, out) in outcomes.iter().enumerate() {
             if out.detail.is_some() {
@@ -623,9 +630,12 @@ impl NaveMixApp {
             }
         }
 
-        *self.applying.write().unwrap_or_else(|e| e.into_inner()) = None;
-        self.conversation
-            .update_proposal_status(proposal_id, ProposalStatus::Applied);
+        let status = if outcomes.iter().all(|o| o.ok && !o.partial) {
+            ProposalStatus::Applied
+        } else {
+            ProposalStatus::Incomplete
+        };
+        self.conversation.update_proposal_status(proposal_id, status);
 
         // Mirror updated faders/mutes to MIDI Output if connected
         let post_snap = self.snapshot();
@@ -652,6 +662,10 @@ impl NaveMixApp {
     }
 
     pub fn dismiss_proposal(&self, proposal_id: &str) -> Result<ProposalRecord> {
+        let _operation = self.conversation.begin_operation()?;
+        if self.conversation.get_proposal(proposal_id).is_some_and(|p| p.status != ProposalStatus::Pending) {
+            return Err(NaveMixError::Conflict("This slip is no longer awaiting review.".into()));
+        }
         let updated = self
             .conversation
             .update_proposal_status(proposal_id, ProposalStatus::Dismissed)
@@ -663,6 +677,7 @@ impl NaveMixApp {
     }
 
     pub fn export_proposal_als(&self, proposal_id: &str) -> Result<(String, Vec<u8>)> {
+        let _operation = self.conversation.begin_operation()?;
         let prop = self
             .conversation
             .get_proposal(proposal_id)
@@ -867,14 +882,14 @@ impl NaveMixApp {
                 let sidx = args["scene_index"].as_u64().unwrap_or(0) as usize;
                 let snap = self.snapshot();
                 if let Some(sc) = snap.scenes.get(sidx) {
-                    let _ = self.pick_song_mix(Some(&sc.name));
+                    self.pick_song_mix(Some(&sc.name))?;
                 }
                 backend.fire_scene(sidx)?
             }
             "next_scene" => {
                 let res = backend.next_scene()?;
                 if let Some(name) = res["name"].as_str() {
-                    let _ = self.pick_song_mix(Some(name));
+                    self.pick_song_mix(Some(name))?;
                 }
                 res
             }
@@ -914,16 +929,20 @@ impl NaveMixApp {
     pub fn pick_song_mix(&self, song_name: Option<&str>) -> Result<()> {
         let snap = self.snapshot();
         if let Some(prev) = self.mixes.current_song() {
+            if song_name.is_some_and(|name| name.trim() == prev) {
+                return Ok(());
+            }
             self.mixes
                 .save_song_mix(&prev, SongMixMemory::extract_from_snapshot(&snap));
         }
         let clean = song_name.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-        self.mixes.set_current_song(clean.clone());
         if let Some(ref target) = clean
             && let Some(saved) = self.mixes.get_song_mix(target)
         {
             self.apply_song_mix_to_backend(&saved)?;
         }
+        self.conversation.invalidate_pending("The song mix changed.");
+        self.mixes.set_current_song(clean);
         Ok(())
     }
 
@@ -938,6 +957,7 @@ impl NaveMixApp {
             "Auto-save before restore",
             SongMixMemory::extract_from_snapshot(&snap),
         );
+        self.conversation.invalidate_pending("The operator recalled a snapshot.");
         self.apply_song_mix_to_backend(&cp.mix)?;
         self.mixes.save_song_mix(song_name, cp.mix);
         self.mixes.set_current_song(Some(song_name.to_string()));
@@ -947,32 +967,44 @@ impl NaveMixApp {
     fn apply_song_mix_to_backend(&self, mix: &SongMixData) -> Result<()> {
         let backend = self.backend();
         let snap = self.snapshot();
+        let mut failed = Vec::new();
         for tr in &snap.tracks {
-            if let Some(tv) = mix.tracks.get(&tr.name.to_ascii_lowercase()) {
-                let _ = backend.set_volume(tr.index, tv.volume_db, false);
-                let _ = backend.set_pan(tr.index, tv.pan, false);
-                let _ = backend.set_mute(tr.index, tv.mute, false);
-                for (rname, &sdb) in &tv.sends {
-                    if let Some(ret) = snap.returns.iter().find(|r| r.name.eq_ignore_ascii_case(rname)) {
-                        let _ = backend.set_send(tr.index, ret.index, sdb, false);
-                    }
+            let Some(tv) = mix.tracks.get(&tr.name.to_ascii_lowercase()) else { continue };
+            let mut check = |control: &str, result: Result<Value>| {
+                if let Err(err) = result {
+                    failed.push(format!("{} {control} ({err})", tr.name));
                 }
-                if let Some(ref eq) = tv.eq {
-                    let _ = backend.reset_eq(tr.index, false);
-                    for b in &eq.bands {
-                        let _ = backend.set_eq_band(
-                            tr.index,
-                            b.band,
-                            Some(b.on),
-                            Some(b.filter_type),
-                            Some(b.freq_hz),
-                            Some(b.gain_db),
-                            Some(b.q),
-                            false,
-                        );
-                    }
+            };
+            if tr.volume_db != tv.volume_db {
+                check("level", backend.set_volume(tr.index, tv.volume_db, false));
+            }
+            if tr.pan != tv.pan {
+                check("pan", backend.set_pan(tr.index, tv.pan, false));
+            }
+            if tr.mute != tv.mute {
+                check("mute", backend.set_mute(tr.index, tv.mute, false));
+            }
+            for (rname, &sdb) in &tv.sends {
+                if let Some(ret) = snap.returns.iter().find(|r| r.name.eq_ignore_ascii_case(rname)) {
+                    check("send", backend.set_send(tr.index, ret.index, sdb, false));
+                } else {
+                    check("send", Err(NaveMixError::NotFound(format!("Missing return {rname}"))));
                 }
             }
+            if let Some(ref eq) = tv.eq {
+                check("EQ reset", backend.reset_eq(tr.index, false));
+                for b in &eq.bands {
+                    check("EQ", backend.set_eq_band(
+                        tr.index, b.band, Some(b.on), Some(b.filter_type),
+                        Some(b.freq_hz), Some(b.gain_db), Some(b.q), false,
+                    ));
+                }
+            }
+        }
+        if let Some(first) = failed.first() {
+            return Err(NaveMixError::Backend(format!(
+                "Mix recall incomplete. {} controls failed, including {first}. Check the board.", failed.len()
+            )));
         }
         Ok(())
     }

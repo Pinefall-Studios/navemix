@@ -52,7 +52,7 @@ export function SongsView({ state, onCmd, onOpenSongMix }: Props) {
                 ■ Stop
               </button>
             )}
-            <button type="button" className="btn btn-primary" onClick={() => onCmd("next_scene")}>
+            <button type="button" className="btn btn-primary" onClick={() => onCmd("fire_scene", { scene_index: nextSong?.index })}>
               {playing ? `Play Next: ${nextSong?.name ?? "Next"}` : `▶ Start ${nextSong?.name ?? "First Song"}`}
             </button>
           </div>

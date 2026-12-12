@@ -6,6 +6,7 @@ import { ChannelStrip } from "./ChannelStrip";
 
 interface Props {
   hidden: boolean;
+  issueRequest: number;
   state: AppStatePayload;
   meters: LiveMetersFrame | null;
   onCmd: (cmd: string, args: Record<string, unknown>) => Promise<void>;
@@ -20,6 +21,7 @@ const ZERO_METER: MeterReading = { peak: 0, average: 0, clipping: false };
 
 export function MixerView({
   hidden,
+  issueRequest,
   state,
   meters,
   onCmd,
@@ -39,18 +41,34 @@ export function MixerView({
   const search = useRef<HTMLInputElement>(null);
 
   useLayoutEffect(() => {
+    if (!issueRequest) return;
+    setSelected(null);
+    setQuery("");
+    setGroup("");
+    setFilter("Issues");
+    setAnchor(0);
+  }, [issueRequest]);
+
+  useLayoutEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
       const width = entry.contentRect.width;
       if (width) setSize(Math.max(1, Math.floor(width / (width < 500 ? 92 : 100))));
     });
     observer.observe(board.current!);
     return () => observer.disconnect();
-  }, []);
+  }, [hidden]);
 
   const channels = useMemo(() => channelsFor(state), [state]);
   const { matches, counts } = useMemo(
     () => findChannels(channels, query, group, filter), [channels, query, group, filter],
   );
+  useLayoutEffect(() => {
+    if (filter === "Issues" && !state.diagnostics.length) {
+      setFilter("All");
+      setAnchor(0);
+    }
+  }, [filter, state.diagnostics.length]);
+
   const { page, pages, start, end } = bankFor(matches.length, size, anchor);
   const bank = matches.slice(start, end);
   const current = !hidden && bank.find((channel) => channel.key === selected);
@@ -133,7 +151,7 @@ export function MixerView({
       <div className="bank-tools">
         <div className="channel-filters" role="group" aria-label="Channel filters">
           {filters.map((item) => (
-            <button key={item} type="button" aria-pressed={filter === item}
+            <button key={item} type="button" aria-pressed={filter === item} disabled={item === "Issues" && !state.diagnostics.length}
               onClick={() => { setFilter(filter === item ? "All" : item); setAnchor(0); }}>
               {item} <span className="mono">{counts[item]}</span>
             </button>

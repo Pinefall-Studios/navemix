@@ -358,9 +358,13 @@ async fn post_import(State(s): State<ServerState>, Json(body): Json<ImportBody>)
     }
 }
 
-async fn post_reset(State(s): State<ServerState>) -> impl IntoResponse {
+async fn post_reset(State(s): State<ServerState>) -> Response {
+    let _operation = match s.app.conversation.begin_operation() {
+        Ok(guard) => guard,
+        Err(err) => return err_response(err),
+    };
     s.app.conversation.reset();
-    Json(s.app.state_payload())
+    Json(s.app.state_payload()).into_response()
 }
 
 // --- AI Accounts & Subscriptions ---
@@ -435,8 +439,12 @@ async fn get_console_config(State(s): State<ServerState>) -> impl IntoResponse {
 async fn post_console_config(
     State(s): State<ServerState>,
     Json(body): Json<ConsoleSettings>,
-) -> impl IntoResponse {
-    Json(s.app.update_console_config(body))
+) -> Response {
+    let _operation = match s.app.conversation.begin_operation() {
+        Ok(guard) => guard,
+        Err(err) => return err_response(err),
+    };
+    Json(s.app.update_console_config(body)).into_response()
 }
 
 #[derive(Deserialize)]

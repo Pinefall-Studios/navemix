@@ -442,7 +442,7 @@ impl Action {
                     let dir = if *d >= 0.0 { "up" } else { "down" };
                     format!("Turn \"{track}\" {dir} {:.1} dB{s}.", d.abs())
                 } else {
-                    format!("Set \"{track}\" to {}{s}.", format_level(db.unwrap_or(0.0)))
+                    format!("Set \"{track}\" to {:+.1} dB{s}.", db.unwrap_or(0.0))
                 }
             }
             Self::SetPan { track, pan, song } => {
@@ -504,7 +504,18 @@ impl Action {
                     format!("Flatten the EQ on \"{track}\"{s}.")
                 } else {
                     let prefix = if *flat_first { "Reset and shape" } else { "Adjust" };
-                    format!("{prefix} the EQ on \"{track}\" ({} band{}){s}.", bands.len(), if bands.len() == 1 { "" } else { "s" })
+                    let moves = bands.iter().map(|b| {
+                        if !b.on {
+                            return format!("band {} off", b.band);
+                        }
+                        let mut label = b.filter_type.map(|t| t.as_str().to_owned())
+                            .unwrap_or_else(|| format!("band {}", b.band));
+                        if let Some(hz) = b.freq_hz { label.push_str(&format!(" {hz:.0} Hz")); }
+                        if let Some(db) = b.gain_db { label.push_str(&format!(" {db:+.1} dB")); }
+                        if let Some(q) = b.q { label.push_str(&format!(" Q {q}")); }
+                        label
+                    }).collect::<Vec<_>>();
+                    format!("{prefix} EQ on \"{track}\"{s} ({})", moves.join(", "))
                 }
             }
             Self::SetTempo { bpm } => format!("Set tempo to {bpm:.1} BPM."),
@@ -746,7 +757,13 @@ impl<'a> Executor<'a> {
             return Ok(StripRef::Track(snap.tracks[num - 1].clone()));
         }
 
-        if let Some(tr) = snap.tracks.iter().find(|t| t.name.to_ascii_lowercase() == ql) {
+        let mut exact = snap.tracks.iter().filter(|t| t.name.eq_ignore_ascii_case(q));
+        if let Some(tr) = exact.next() {
+            if exact.next().is_some() {
+                return Err(NaveMixError::Validation(format!(
+                    "More than one channel is named \"{q}\". Use the channel number."
+                )));
+            }
             return Ok(StripRef::Track(tr.clone()));
         }
 

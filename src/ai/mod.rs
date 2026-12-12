@@ -46,6 +46,11 @@ pub trait LlmProvider: Send + Sync {
         })
     }
 
+    // Offline rules can inspect the actual channel objects without parsing a formatted prompt.
+    fn local_reply(&self, _message: &str, _session: &crate::models::SessionSnapshot) -> Option<LlmReply> {
+        None
+    }
+
     fn create<'a>(
         &'a self,
         system: &'a str,

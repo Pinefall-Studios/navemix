@@ -13,23 +13,25 @@ export function ChangeSlip({ proposal, applyingStates, connected, onApply, onDis
   const isPending = proposal.status === "pending";
   const isApplying = proposal.status === "applying";
   const n = proposal.steps.length;
-  const doneCount = proposal.steps.filter((s) => s.status === "done" || s.status === "check").length;
+  const doneCount = proposal.steps.filter((s) => s.status === "done").length;
 
   const heading = isPending
-    ? `${n} ${n === 1 ? "change" : "changes"} ready`
+    ? `Review ${n} ${n === 1 ? "change" : "changes"}`
     : isApplying
       ? `Applying ${n} ${n === 1 ? "change" : "changes"}…`
+      : proposal.status === "incomplete"
+        ? `Check mix · ${doneCount} of ${n} confirmed`
       : proposal.status === "applied"
         ? `Applied ${doneCount} of ${n} ${n === 1 ? "change" : "changes"}`
         : proposal.status === "dismissed"
           ? `Skipped ${n} ${n === 1 ? "change" : "changes"}`
           : proposal.status === "exported"
             ? "Saved as Ableton file (.als)"
-            : "Replaced by a newer list";
+            : "Expired without applying";
 
   if (!docked && !isPending && !isApplying) {
     return (
-      <details className="change-slip settled">
+      <details className="change-slip settled" open={proposal.status === "incomplete"}>
         <summary className="slip-head" style={{ cursor: "pointer" }}>
           <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
             <span
@@ -44,8 +46,8 @@ export function ChangeSlip({ proposal, applyingStates, connected, onApply, onDis
         <ol className="slip-steps" style={{ marginTop: 8 }}>
           {proposal.steps.map((s) => (
             <li key={s.index} className="slip-step">
-              <span className={`step-badge ${s.status === "failed" ? "failed" : "done"}`}>
-                {s.status === "failed" ? "Failed" : "Done"}
+              <span className={`step-badge ${s.status}`}>
+                {s.status === "waiting" ? "Skipped" : s.status}
               </span>
               <span>{s.result_text || s.text}</span>
             </li>
@@ -57,11 +59,9 @@ export function ChangeSlip({ proposal, applyingStates, connected, onApply, onDis
 
   return (
     <div className={`change-slip ${isApplying ? "applying" : ""}`} role="region" aria-label="Change slip">
-      {isPending && <div className="slip-eyebrow">Review before applying</div>}
-
       <div className="slip-head">
         <span>{heading}</span>
-        {proposal.agent && <span style={{ fontSize: 11.5, opacity: 0.65 }}>{proposal.agent}</span>}
+        {proposal.agent && <span style={{ fontSize: 11.5, opacity: 0.65 }}>{proposal.agent === "demo" ? "Built-in AI" : proposal.agent}</span>}
       </div>
 
       <ol className="slip-steps">
@@ -83,11 +83,11 @@ export function ChangeSlip({ proposal, applyingStates, connected, onApply, onDis
               <span>
                 {s.result_text || s.text}
                 {isPending && s.audible && (
-                  <span className="slip-warning-line audible">You will hear this in the room right away.</span>
+                  <span className="slip-warning-line audible">May affect live audio when applied.</span>
                 )}
                 {isPending && s.destructive && (
                   <span className="slip-warning-line destructive">
-                    Removes this item from the set (Undo restores it).
+                    Removes this item. Verify your backup first.
                   </span>
                 )}
               </span>

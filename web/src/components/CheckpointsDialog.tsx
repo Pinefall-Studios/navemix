@@ -25,8 +25,7 @@ export function CheckpointsDialog({ state, onSave, onRestore, onDelete, onClose 
         </div>
 
         <p className="muted-copy">
-          Save a snapshot anytime or flip between &ldquo;Before&rdquo; and &ldquo;After&rdquo; an Auto-Fix pass.
-          Restoring automatically saves your current mix first so you can&apos;t lose work.
+          Snapshots cover levels, pan, mute, sends and EQ by channel name. Routing and monitoring stay unchanged. Restoring saves the current mix first.
         </p>
 
         <div style={{ display: "flex", gap: 8 }}>
@@ -40,6 +39,7 @@ export function CheckpointsDialog({ state, onSave, onRestore, onDelete, onClose 
           <button
             type="button"
             className="btn btn-primary"
+            disabled={!label.trim()}
             onClick={() => label.trim() && onSave(song, label.trim())}
           >
             Save Snapshot
@@ -64,7 +64,7 @@ export function CheckpointsDialog({ state, onSave, onRestore, onDelete, onClose 
                   <button type="button" className="btn btn-sm" onClick={() => onRestore(song, cp.id)}>
                     Restore
                   </button>
-                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => onDelete(song, cp.id)}>
+                  <button type="button" className="btn btn-ghost btn-sm" aria-label={`Delete snapshot ${cp.label}`} onClick={() => onDelete(song, cp.id)}>
                     ✕
                   </button>
                 </div>

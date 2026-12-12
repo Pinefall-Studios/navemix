@@ -63,3 +63,18 @@ export function bankFor(total: number, size: number, anchor: number) {
   const end = Math.min(start + size, total);
   return { pages, page, start, end };
 }
+
+// Keep the most urgent finding visible, even on a crowded board.
+export function soundCheck(items: DiagnosticItem[]): string[] {
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const d of [...items].sort((a, b) => Number(b.severity === "critical") - Number(a.severity === "critical"))) {
+    const key = `${d.code}:${d.track}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (d.code === "click_on_main") lines.push(`${d.track} is routed to Main. Check the band’s monitor output before pressing Play.`);
+    else if (d.code === "live_mic_silent") lines.push(`${d.track} has monitoring off. Verify the input before opening the mic.`);
+    else lines.push(d.message.includes(d.track) ? d.message : `${d.track} · ${d.message}`);
+  }
+  return lines;
+}

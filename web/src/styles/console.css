@@ -469,7 +469,19 @@ textarea::placeholder, input::placeholder { color: var(--ink-muted); opacity: 1;
 }
 .sunday-check-card.critical .sunday-check-head { color: #fecaca; }
 
+.check-toggle {
+  color: inherit;
+  background: transparent;
+  border: 0;
+  padding: 5px 0;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
 .sunday-check-list {
+  max-height: min(15vh, 150px);
+  overflow-y: auto;
   margin: 0;
   padding-left: 16px;
   font-size: 12.5px;
@@ -600,11 +612,17 @@ textarea::placeholder, input::placeholder { color: var(--ink-muted); opacity: 1;
 
 /* Warm-Paper Change Slip */
 .slip-dock {
+  display: flex;
+  flex-direction: column;
+  max-height: 52%;
+  overflow-y: auto;
   padding: 12px 14px;
   border-top: 1px solid var(--border-subtle);
   background: var(--bg-chassis);
 }
 
+.slip-dock .change-slip { min-height: 0; }
+.slip-dock .slip-steps { min-height: 42px; }
 .change-slip {
   background: var(--paper-bg);
   color: var(--paper-ink);
@@ -2034,4 +2052,26 @@ textarea::placeholder, input::placeholder { color: var(--ink-muted); opacity: 1;
   .connections .status-pill, .header-bar .btn { padding-inline: 6px; }
   .header-actions svg, .connections .pill-mini-meter, .connections .midi-off { display: none; }
   .mobile-nav button { padding-block: 6px; }
+}
+
+.auto-fix-dialog:not([open]) { display: none; }
+.auto-fix-dialog[open] {
+  width: min(440px, 92vw);
+  color: var(--ink-primary);
+  margin: auto;
+  line-height: 1.5;
+}
+.auto-fix-dialog::backdrop { background: rgb(0 0 0 / 65%); }
+.auto-fix-dialog h3, .auto-fix-dialog p { margin: 0; }
+.auto-fix-dialog form { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; }
+.step-badge.check { color: var(--accent-bright); }
+@media (max-height: 690px) {
+  .sunday-check-card { margin: 6px 10px 0; padding: 6px 10px; gap: 4px; }
+  .sunday-check-list { max-height: 10vh; }
+  .slip-dock { max-height: 50%; padding: 6px 10px; }
+  .slip-dock .change-slip { padding: 8px 10px; gap: 6px; }
+  .slip-dock + .composer { padding: 6px 10px; }
+  .slip-dock + .composer .composer-tools { display: none; }
+  .slip-dock + .composer textarea { height: 44px; }
+  .slip-dock .slip-steps { max-height: 17vh; }
 }

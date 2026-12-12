@@ -52,7 +52,7 @@ A **fader** sets the channel level. The meter beside it shows signal activity. A
 | Silence a channel | Select **Mute**. Select it again to unmute. |
 | Isolate a channel in practice | Select **Solo**. Clear it afterward. Check how your own desk handles solo before using it live. |
 | Change tone or routing | Select the channel name. Check **Source**, **Live Mic**, **Send to**, balance, EQ and effect sends. Available controls depend on the channel and console. |
-| Review problems | Select **Issues**. Check the assistant’s diagnostic list for details, then inspect the affected channel. |
+| Review problems | Select **All issues** for details or **Show channels** to filter the board. When the last warning clears, the full board returns. |
 
 **Manual controls act immediately.** The **Done** button closes the channel settings. It does not cancel edits.
 
@@ -101,6 +101,6 @@ If the source meter moves but the strip stays flat, check the selected source, m
 - [ ] Save the desk scene or Live set and a named NaveMix snapshot.
 - [ ] Agree who controls the mix if a tablet or MIDI controller is connected.
 
-**Auto-Fix Whole Mix** can apply several changes immediately. Practice with it during rehearsal. For a single problem during a service, use the affected strip or review a targeted Change Slip.
+After confirmation, **Auto-Fix Whole Mix** can apply several changes immediately. The built-in assistant automates only the Practice Rig. A snapshot can restore channel levels, pan, mute, sends and EQ. Check routing and monitoring separately. Practice with it during rehearsal. For a single problem during a service, use the affected strip or review a targeted Change Slip.
 
 [Back to NaveMix](../README.md) · [How the assistant and audio engine work](how-it-works.md)

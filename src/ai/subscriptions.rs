@@ -219,9 +219,9 @@ fn render_tool_contract(tools: &[Value]) -> String {
     let mut parts = vec![
         "IMPORTANT OUTPUT FORMAT:".to_string(),
         "You have NO filesystem or shell tools. Respond ONLY with ONE valid JSON object:".to_string(),
-        r#"{"thinking":"<brief reasoning or null>","reply":"<1-3 short volunteer sentences>","tool_name":"<one tool name or null>","tool_input_json":"<JSON string of tool input object, or null>"}"#.to_string(),
+        r#"{"thinking":null,"reply":"<concise reply for the operator>","tool_name":"<one tool name or null>","tool_input_json":"<JSON string of tool input object, or null>"}"#.to_string(),
         format!("Allowed tool_name values: {} (or null).", names.join(", ")),
-        "When changing the mix, tracks, routing, EQ, or songs, set tool_name=\"propose_changes\" and encode the exact actions object in tool_input_json.".to_string(),
+        "Choose only a listed tool. Encode its arguments as a JSON string in tool_input_json. With no tool, use JSON null for both tool fields. Always leave thinking null.".to_string(),
         "\nTool input schemas:".to_string(),
     ];
     for t in tools {
@@ -1242,4 +1242,19 @@ pub async fn test_provider_connection(provider: &dyn LlmProvider) -> Result<Valu
         "elapsed_ms": elapsed_ms,
         "reply": if clean.is_empty() { "Ready!" } else { &clean[..clean.len().min(160)] },
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subscription_instructions_match_the_current_phase() {
+        for name in ["brief_crew", "hand_back", "propose_changes"] {
+            let contract = render_tool_contract(&[json!({"name":name,"input_schema":{"type":"object"}})]);
+            assert!(contract.contains(&format!("Allowed tool_name values: {name} (or null)")));
+            assert_eq!(contract.contains("propose_changes"), name == "propose_changes");
+            assert!(contract.contains("thinking null"));
+        }
+    }
 }

@@ -32,7 +32,7 @@ export function App() {
   const [mobileView, setMobileView] = useState<MobileView>("chat");
   const [sending, setSending] = useState(false);
   const [streamText, setStreamText] = useState("");
-  const [streamThink, setStreamThink] = useState("");
+  const [issueRequest, setIssueRequest] = useState(0);
   const [streamTool, setStreamTool] = useState("");
   const [showImport, setShowImport] = useState(false);
   const [showCheckpoints, setShowCheckpoints] = useState(false);
@@ -47,7 +47,7 @@ export function App() {
   useEffect(() => {
     const onMenu = (event: Event) => {
       const action = (event as CustomEvent<string>).detail;
-      if (document.querySelector(".modal-backdrop") || document.querySelector(".booth-login")) return;
+      if (document.querySelector(".modal-backdrop, dialog[open]") || document.querySelector(".booth-login")) return;
       switch (action) {
         case "board":
         case "songs":
@@ -113,14 +113,11 @@ export function App() {
     es.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
-        if (msg.type === "start") {
+        if (msg.type === "start" || msg.type === "step") {
           setStreamText("");
-          setStreamThink("");
           setStreamTool("");
         } else if (msg.type === "text") {
           setStreamText((prev) => prev + String(msg.data ?? ""));
-        } else if (msg.type === "thinking") {
-          setStreamThink((prev) => prev + String(msg.data ?? ""));
         } else if (msg.type === "tool") {
           setStreamTool(String(msg.data ?? ""));
         } else if (msg.type === "crew" || msg.type === "sync") {
@@ -142,7 +139,6 @@ export function App() {
           notify(`MIDI Learned: ${msg.data?.label ?? "Control bound"}!`);
         } else if (msg.type === "end") {
           setStreamText("");
-          setStreamThink("");
           setStreamTool("");
           void refresh();
         }
@@ -182,8 +178,10 @@ export function App() {
     try {
       const next = await api.chat(message);
       setState(next);
+      return true;
     } catch (e) {
       notify((e as Error).message, "error");
+      return false;
     } finally {
       setSending(false);
     }
@@ -193,7 +191,10 @@ export function App() {
     try {
       const next = await api.applyProposal(id);
       setState(next);
-      notify("Applied changes to your sound board.");
+      const steps = next.proposals[id].steps;
+      const done = steps.filter((step) => step.status === "done").length;
+      if (done === steps.length) notify("Applied changes to your sound board.");
+      else notify(`${done} of ${steps.length} changes confirmed. Review the slip for details.`, "error");
     } catch (e) {
       notify((e as Error).message, "error");
     }
@@ -213,11 +214,24 @@ export function App() {
     try {
       const res = await api.runExpert(goal);
       setState(res);
-      notify(`Auto-Fix applied ${res.expert.applied} improvements. Before & After snapshots saved.`);
+      if (!res.expert.ok) notify(res.expert.summary, "error");
+      else if (res.expert.applied === 0) notify("Auto-Fix made no changes.");
+      else notify(`Auto-Fix applied ${res.expert.applied} changes. Before and after snapshots saved.`);
     } catch (e) {
       notify((e as Error).message, "error");
     } finally {
       setSending(false);
+    }
+  };
+
+  const updateBoard = async (request: Promise<AppStatePayload>) => {
+    try {
+      setState(await request);
+      return true;
+    } catch (e) {
+      notify((e as Error).message, "error");
+      void refresh();
+      return false;
     }
   };
 
@@ -297,19 +311,20 @@ export function App() {
         <ChatPane
           state={state}
           streamingText={streamText}
-          streamingThinking={streamThink}
           streamingTool={streamTool}
           sending={sending}
           onSend={handleChat}
+          onShowIssues={() => {
+            setIssueRequest((n) => n + 1);
+            setTab("mixer");
+            setMobileView("mixer");
+          }}
           onApply={handleApply}
           onDismiss={handleDismiss}
           onAutoFix={handleAutoFix}
           onOpenImport={() => setShowImport(true)}
           onOpenAISettings={() => setSettingsTab("ai")}
-          onReset={async () => {
-            const next = await api.resetChat();
-            setState(next);
-          }}
+          onReset={() => void updateBoard(api.resetChat())}
         />
 
         <section className="session-pane">
@@ -351,13 +366,14 @@ export function App() {
 
           <MixerView
             hidden={tab !== "mixer"}
+            issueRequest={issueRequest}
             key={state.live.backend}
             state={state}
             meters={meters}
             onCmd={runLiveCmd}
-            onPickSongMix={async (song) => setState(await api.songMix({ op: "pick", song }))}
-            onMoveFolder={async (track, folder) => setState(await api.moveFolder(track, folder))}
-            onSetTrackKey={async (track, follows) => setState(await api.setTrackKey(track, follows))}
+            onPickSongMix={(song) => void updateBoard(api.songMix({ op: "pick", song }))}
+            onMoveFolder={(track, folder) => void updateBoard(api.moveFolder(track, folder))}
+            onSetTrackKey={(track, follows) => void updateBoard(api.setTrackKey(track, follows))}
             onOpenCheckpoints={() => setShowCheckpoints(true)}
             onOpenAudioSettings={() => setSettingsTab("audio")}
           />
@@ -367,7 +383,7 @@ export function App() {
               state={state}
               onCmd={runLiveCmd}
               onOpenSongMix={async (songName) => {
-                setState(await api.songMix({ op: "pick", song: songName }));
+                if (!await updateBoard(api.songMix({ op: "pick", song: songName }))) return;
                 setTab("mixer");
                 setMobileView("mixer");
               }}
@@ -377,8 +393,8 @@ export function App() {
           {tab === "room" && (
             <RoomView
               state={state}
-              onAddFact={async (text) => setState(await api.updateRoom({ add: [text] }))}
-              onRemoveFact={async (id) => setState(await api.updateRoom({ remove: [id] }))}
+              onAddFact={(text) => void updateBoard(api.updateRoom({ add: [text] }))}
+              onRemoveFact={(id) => void updateBoard(api.updateRoom({ remove: [id] }))}
             />
           )}
         </section>
@@ -433,22 +449,22 @@ export function App() {
         <CheckpointsDialog
           state={state}
           onSave={async (song, label) => {
-            setState(await api.songMix({ op: "checkpoint", song, label }));
+            if (!await updateBoard(api.songMix({ op: "checkpoint", song, label }))) return;
             notify(`Saved snapshot "${label}".`);
           }}
           onRestore={async (song, cpId) => {
-            setState(await api.songMix({ op: "restore", song, checkpoint_id: cpId }));
+            if (!await updateBoard(api.songMix({ op: "restore", song, checkpoint_id: cpId }))) return;
             setShowCheckpoints(false);
             notify("Snapshot restored.");
           }}
           onDelete={async (song, cpId) => {
-            setState(await api.songMix({ op: "delete", song, checkpoint_id: cpId }));
+            await updateBoard(api.songMix({ op: "delete", song, checkpoint_id: cpId }));
           }}
           onClose={() => setShowCheckpoints(false)}
         />
       )}
 
-      {toast && <div className={`toast-bar ${toast.kind}`}>{toast.text}</div>}
+      {toast && <div role={toast.kind === "error" ? "alert" : "status"} className={`toast-bar ${toast.kind}`}>{toast.text}</div>}
     </div>
   );
 }

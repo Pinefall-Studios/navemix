@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::ai::{BoxFuture, EventCallback, LlmProvider, LlmReply, TokenUsage};
 use crate::error::{NaveMixError, Result};
+use crate::models::{SessionSnapshot, TrackState};
 
 fn build_http_client() -> Result<Client> {
     Client::builder()
@@ -191,7 +192,7 @@ impl LlmProvider for AnthropicProvider {
                 let body = resp.text().await.unwrap_or_default();
                 return Err(NaveMixError::Provider(format!(
                     "Anthropic returned HTTP {status}: {}",
-                    &body[..body.len().min(300)]
+                    body.chars().take(300).collect::<String>()
                 )));
             }
 
@@ -200,14 +201,14 @@ impl LlmProvider for AnthropicProvider {
             let mut json_buf = String::new();
             let mut stop_reason = "end_turn".to_string();
             let mut usage = TokenUsage::default();
-            let mut line_buf = String::new();
+            let mut line_buf = Vec::new();
 
             let mut stream = resp.bytes_stream();
             while let Some(chunk_res) = stream.next().await {
                 let chunk = chunk_res.map_err(|e| NaveMixError::Provider(format!("Stream interrupted: {e}")))?;
-                line_buf.push_str(&String::from_utf8_lossy(&chunk));
-                while let Some(pos) = line_buf.find('\n') {
-                    let line = line_buf[..pos].trim().to_string();
+                line_buf.extend_from_slice(&chunk);
+                while let Some(pos) = line_buf.iter().position(|b| *b == b'\n') {
+                    let line = String::from_utf8_lossy(&line_buf[..pos]).trim().to_string();
                     line_buf.drain(..=pos);
                     let Some(raw) = line.strip_prefix("data:").map(str::trim) else { continue };
                     if raw.is_empty() || raw == "[DONE]" {
@@ -426,7 +427,7 @@ impl LlmProvider for OpenAICompatProvider {
                 return Err(NaveMixError::Provider(format!(
                     "{} returned HTTP {status}: {}",
                     self.provider_name,
-                    &err_body[..err_body.len().min(300)]
+                    err_body.chars().take(300).collect::<String>()
                 )));
             }
 
@@ -472,13 +473,13 @@ impl LlmProvider for OpenAICompatProvider {
                 usage.input_tokens = data["usage"]["prompt_tokens"].as_u64().unwrap_or(0);
                 usage.output_tokens = data["usage"]["completion_tokens"].as_u64().unwrap_or(0);
             } else {
-                let mut line_buf = String::new();
+                let mut line_buf = Vec::new();
                 let mut stream = resp.bytes_stream();
                 while let Some(chunk_res) = stream.next().await {
                     let chunk = chunk_res.map_err(|e| NaveMixError::Provider(format!("Stream error: {e}")))?;
-                    line_buf.push_str(&String::from_utf8_lossy(&chunk));
-                    while let Some(pos) = line_buf.find('\n') {
-                        let line = line_buf[..pos].trim().to_string();
+                    line_buf.extend_from_slice(&chunk);
+                    while let Some(pos) = line_buf.iter().position(|b| *b == b'\n') {
+                        let line = String::from_utf8_lossy(&line_buf[..pos]).trim().to_string();
                         line_buf.drain(..=pos);
                         let Some(raw) = line.strip_prefix("data:").map(str::trim) else { continue };
                         if raw.is_empty() || raw == "[DONE]" {
@@ -563,6 +564,63 @@ impl LlmProvider for OpenAICompatProvider {
 pub struct DemoRuleProvider;
 
 impl DemoRuleProvider {
+    fn find_channel<'a>(label: &str, session: &'a SessionSnapshot) -> Option<&'a TrackState> {
+        let label = label.trim().trim_matches('"').trim_start_matches("the ");
+        let number = label.strip_prefix("channel ").or_else(|| label.strip_prefix("ch "))
+            .and_then(|n| n.parse::<usize>().ok());
+        let mut matches = session.tracks.iter().filter(|tr| {
+            tr.name.eq_ignore_ascii_case(label) || number == Some(tr.index + 1)
+                || (label == "drum" && tr.name.eq_ignore_ascii_case("Drums"))
+        });
+        let tr = matches.next()?;
+        (matches.next().is_none() && session.tracks.iter()
+            .filter(|other| other.name.eq_ignore_ascii_case(&tr.name)).count() == 1).then_some(tr)
+    }
+
+    fn answer(text: &str) -> LlmReply {
+        Self::emit(text, "", None, &None)
+    }
+
+    fn propose(text: &str, action: Value) -> LlmReply {
+        Self::emit(text, "", Some(("propose_changes", json!({"actions":[action]}))), &None)
+    }
+
+    fn channel_question(low: &str, session: &SessionSnapshot) -> LlmReply {
+        let words = format!(" {} ", low.replace(['?', '.', ','], " "));
+        let mut matches = session.tracks.iter().filter(|tr| {
+            let name = tr.name.to_ascii_lowercase();
+            words.contains(&format!(" {name} "))
+                || (name == "drums" && words.contains(" drum "))
+                || words.contains(&format!(" channel {} ", tr.index + 1))
+        });
+        let first = matches.next();
+        let gain = ["gain", "peak", "clipping", "distort", "headroom", "too hot"].iter().any(|q| low.contains(q));
+        if gain {
+            let target = match (first, matches.next()) {
+                (Some(t), None) => format!("The {} fader is at {:+.1} dB. ", t.name, t.volume_db),
+                _ => String::new(),
+            };
+            let source = if session.backend == "simulated" { "The Practice Rig simulates its meters. " } else { "" };
+            return Self::answer(&format!("{target}{source}A fader can’t tell us whether the preamp is clipping. Check the input meter with pre-fader listen (PFL) during the loudest part. If it clips, reduce input gain and check again. Lowering the fader won’t fix input overload."));
+        }
+        if let Some(tr) = first && matches.next().is_none() {
+            let mut reply = format!("{} is {} at {:+.1} dB. ", tr.name, if tr.mute { "muted" } else { "unmuted" }, tr.volume_db);
+            if let Some(d) = crate::eq::diagnose_session(session).iter().find(|d| d.track == tr.name) {
+                reply.push_str(&d.message);
+            } else {
+                reply.push_str(&format!("Output is {} {}. Check the source and the destination meter.", tr.output.route_type, tr.output.channel));
+            }
+            return Self::answer(&reply);
+        }
+        if low.contains("check") || low.contains("wrong") || low.contains("issue") {
+            let mut diags = crate::eq::diagnose_session(session);
+            diags.sort_by_key(|d| d.severity != "critical");
+            return Self::answer(&diags.first().map(|d| format!("Check {} first. {} See Issues on the Sound Board for the affected channels.", d.track, d.message))
+                .unwrap_or_else(|| "The board has no current diagnostic flags. Listen to the room and check the input meters before starting.".into()));
+        }
+        Self::answer("Which channel and destination are you checking? Include the strip name or channel number and whether the problem is in the room, the stream or the monitors.")
+    }
+
     fn extract_last_user(messages: &[Value]) -> String {
         for msg in messages.iter().rev() {
             if msg["role"].as_str() == Some("user") {
@@ -639,22 +697,6 @@ impl DemoRuleProvider {
         }
     }
 
-    fn guess_song(msg: &str, session_part: &str) -> String {
-        let low = msg.to_ascii_lowercase();
-        let re = Regex::new(r"(?m)^\s*\d+\.\s+([^\(\n]+)").expect("valid regex");
-        let mut first: Option<String> = None;
-        for cap in re.captures_iter(session_part) {
-            let cand = cap[1].trim().to_string();
-            if first.is_none() {
-                first = Some(cand.clone());
-            }
-            if !cand.is_empty() && low.contains(&cand.to_ascii_lowercase()) {
-                return cand;
-            }
-        }
-        first.unwrap_or_else(|| "Way Maker".into())
-    }
-
     fn expert_lead(prompt: &str, on_event: &Option<EventCallback>) -> LlmReply {
         let mut briefs = serde_json::Map::new();
         if prompt.contains("live_mic_silent") || (prompt.contains("Lead Vocal") && prompt.to_ascii_lowercase().contains("no low cut")) {
@@ -666,7 +708,7 @@ impl DemoRuleProvider {
         if prompt.contains("click_on_main") || prompt.contains("smpte_unmuted") || prompt.contains("return_too_hot") {
             briefs.insert("playback".into(), json!("Move Click/Guide off Main speakers into Band In-Ears (3/4)."));
         }
-        if prompt.contains("fader_too_hot") && prompt.contains("Drums") {
+        if prompt.contains("fader_too_hot] Drums:") {
             briefs.insert("rhythm".into(), json!("Restore safe headroom on Drums."));
         }
 
@@ -694,7 +736,7 @@ impl DemoRuleProvider {
         let mut note = "Checked my tracks — no changes needed.";
 
         if sys_low.contains("vocals tech") {
-            if prompt.contains("Lead Vocal") {
+            if prompt.contains("eq_problem] Lead Vocal:") {
                 if prompt_low.contains("no low cut") || prompt_low.contains("eq: flat") {
                     actions.push(json!({
                         "action": "set_eq",
@@ -707,18 +749,18 @@ impl DemoRuleProvider {
                         ]
                     }));
                 }
-                if prompt.contains("-8.5 dB") || prompt.contains("-9.") || prompt.contains("-10.") {
+                if prompt.lines().any(|line| line.contains(". Lead Vocal [") && line.contains("(-8.5 dB)")) && prompt.contains("Audio Rig: simulated ") {
                     actions.push(json!({ "action": "set_volume", "track": "Lead Vocal", "db": -3.5 }));
                 }
             }
-            if prompt.contains("live_mic_silent") && prompt.contains("Pastor Mic") {
+            if prompt.contains("live_mic_silent] Pastor Mic:") && prompt.contains("Audio Rig: simulated ") {
                 actions.push(json!({ "action": "set_monitoring", "track": "Pastor Mic", "mode": "in" }));
             }
             if !actions.is_empty() {
                 note = "Brought Lead Vocal forward with a clean low cut and turned on Pastor Mic monitoring.";
             }
         } else if sys_low.contains("band tech") {
-            if prompt.contains("Acoustic") && (prompt_low.contains("harsh") || prompt_low.contains("hollow")) {
+            if prompt.contains("eq_problem] Acoustic:") && (prompt_low.contains("harsh") || prompt_low.contains("hollow")) {
                 actions.push(json!({
                     "action": "set_eq",
                     "track": "Acoustic",
@@ -733,7 +775,7 @@ impl DemoRuleProvider {
                 note = "Replaced the extreme Acoustic EQ spikes with a smooth, natural curve.";
             }
         } else if sys_low.contains("playback tech") {
-            if prompt.contains("click_on_main") && prompt.contains("Click") {
+            if prompt.contains("click_on_main] Click:") && prompt.contains("Audio Rig: simulated ") && prompt.contains("3/4 (Band IEM)") {
                 actions.push(json!({
                     "action": "set_output",
                     "track": "Click",
@@ -741,7 +783,7 @@ impl DemoRuleProvider {
                 }));
                 note = "Moved Click off Main speakers and into Band In-Ears (3/4).";
             }
-        } else if sys_low.contains("rhythm tech") && prompt.contains("Drums") && prompt.contains("fader_too_hot") {
+        } else if sys_low.contains("rhythm tech") && prompt.contains("fader_too_hot] Drums:") {
             actions.push(json!({ "action": "set_volume", "track": "Drums", "db": -4.0 }));
             note = "Pulled Drums back into healthy headroom.";
         }
@@ -774,6 +816,90 @@ impl LlmProvider for DemoRuleProvider {
         })
     }
 
+    fn local_reply(&self, message: &str, session: &SessionSnapshot) -> Option<LlmReply> {
+        let low = message.trim().trim_end_matches(['.', '!', '?']).replace('−', "-").to_ascii_lowercase();
+        let cmd = low.trim_start_matches("please ").trim_start_matches("can you ").trim_start_matches("could you ");
+        if cmd.starts_with("remember ") {
+            return None;
+        }
+        if ["don't ", "do not ", "don’t ", "without ", "no changes", "just explain"].iter().any(|s| low.contains(s))
+            || ["is ", "are ", "why ", "what ", "how ", "should ", "where ", "which ", "does "].iter().any(|s| low.starts_with(s))
+            || (message.ends_with('?') && cmd == low)
+        {
+            return Some(Self::channel_question(&low, session));
+        }
+        let unclear = || Some(Self::answer("I couldn’t identify one channel. Use its exact strip name or number, for example “Mute channel 2” or “Bring Drums down 2 dB”."));
+        for verb in ["mute", "unmute", "leave out", "solo", "unsolo"] {
+            if let Some(target) = cmd.strip_prefix(&format!("{verb} ")) {
+                let (channel, song) = target.split_once(" in ").map_or((target, None), |(name, song)| (name, Some(song)));
+                let Some(tr) = Self::find_channel(channel, session) else { return unclear() };
+                let solo = verb.ends_with("solo");
+                let on = !verb.starts_with("un");
+                let mut action = json!({"action":if solo {"set_solo"} else {"set_mute"}, "track":tr.name, "on":on});
+                if let Some(song) = song {
+                    let Some(scene) = session.scenes.iter().find(|s| s.name.eq_ignore_ascii_case(song)) else {
+                        return Some(Self::answer("I can’t find that song in the setlist. Which song should I use?"));
+                    };
+                    if solo {
+                        return Some(Self::answer("Solo applies to the board. It can’t be saved for one song."));
+                    }
+                    action["song"] = json!(scene.name);
+                }
+                return Some(Self::propose(&format!("Review the {verb} change for {}. Other channel settings stay as they are.", tr.name), action));
+            }
+        }
+        if cmd.starts_with("transpose ") || cmd.contains("half step") || cmd.contains("whole step") || cmd.contains("semitone") {
+            let transpose = Regex::new(r"^(?:transpose|move|put|key)\s+(.+?)\s+(up|down)\s+(\d+|one|two|three|a)(?:\s+(half steps?|whole steps?|semitones?))?$").unwrap();
+            let Some(cap) = transpose.captures(cmd) else {
+                return Some(Self::answer("Which song and how many semitones? For example, “Transpose Goodness of God down 2 half steps”."));
+            };
+            let Some(scene) = session.scenes.iter().find(|scene| scene.name.eq_ignore_ascii_case(&cap[1])) else {
+                return Some(Self::answer("I can’t identify that song. Use its exact name from Songs before changing key."));
+            };
+            let count = match &cap[3] {
+                "one" | "a" => 1,
+                "two" => 2,
+                "three" => 3,
+                n => n.parse::<i32>().unwrap_or(0),
+            };
+            let mut amount = count.saturating_mul(if cap.get(4).is_some_and(|x| x.as_str().starts_with("whole")) { 2 } else { 1 });
+            if !(1..=12).contains(&amount) {
+                return Some(Self::answer("Choose a change of 1 to 12 semitones."));
+            }
+            if &cap[2] == "down" { amount = -amount; }
+            return Some(Self::propose(&format!("Review a shift of {amount:+} semitones for {}. Protected tracks keep their pitch.", scene.name),
+                json!({"action":"transpose_song","song":scene.name,"semitones":amount})));
+        }
+        let normalized = cmd.replace("down by ", "down ").replace("up by ", "up ");
+        let level = Regex::new(r"^(?:(?:bring|turn|move|pull|push|take|set|raise|lower|reduce|drop|cut|boost)\s+)?(?:(up|down)\s+)?(.+?)\s+(?:(up|down|to|by)\s+)?([+-]?\d+(?:\.\d+)?)\s*db$").unwrap();
+        if let Some(cap) = level.captures(&normalized) {
+            if ["gain", "trim", "send", "reverb", "delay", "monitor", "eq"].iter().any(|w| cmd.contains(w)) {
+                return Some(Self::answer("That is a separate control from the channel fader. Check the input trim, send or EQ on the desk. I’ve left the fader alone."));
+            }
+            let Some(tr) = Self::find_channel(&cap[2], session) else { return unclear() };
+            let amount = cap[4].parse::<f64>().ok()?;
+            let dir = cap.get(3).or(cap.get(1)).map(|m| m.as_str());
+            let absolute = dir == Some("to");
+            let down = dir == Some("down") || ["lower ", "reduce ", "drop ", "cut "].iter().any(|s| cmd.starts_with(s));
+            let up = dir == Some("up") || cmd.starts_with("raise ") || cmd.starts_with("boost ");
+            if !absolute && ((!down && !up && !cap[4].starts_with(['+', '-'])) || (down && up) || (up && amount < 0.0)) {
+                return Some(Self::answer("Is that the final fader value or a relative move? Say “set to −6 dB” or “down 2 dB”."));
+            }
+            let db = if down && !absolute { -amount.abs() } else { amount };
+            let target = if absolute { db } else { tr.volume_db + db };
+            if !(-70.0..=6.0).contains(&target) || (!absolute && !(-36.0..=24.0).contains(&db)) {
+                return Some(Self::answer("That move is outside the supported fader range. Choose a smaller move or a target between −70 and +6 dB."));
+            }
+            let mut action = json!({"action":"set_volume", "track":tr.name});
+            action[if absolute {"db"} else {"by_db"}] = json!(db);
+            return Some(Self::propose(&format!("The {} fader is at {:+.1} dB. The proposed move would put it at {target:+.1} dB. EQ and sends stay unchanged.", tr.name, tr.volume_db), action));
+        }
+        if cmd.contains("gain") || cmd.contains("clipping") {
+            return Some(Self::channel_question(&low, session));
+        }
+        None
+    }
+
     fn create<'a>(
         &'a self,
         system: &'a str,
@@ -792,15 +918,16 @@ impl LlmProvider for DemoRuleProvider {
                 return Ok(Self::expert_specialist(system, &last_user, &on_event));
             }
             if Self::ended_with_tool_result(messages) {
-                return Ok(Self::emit(
-                    "Done — the updated session looks good. Tell me what else you'd like to adjust for Sunday.",
-                    "",
-                    None,
-                    &on_event,
-                ));
+                let result = &messages.last().unwrap()["content"][0];
+                let text = if result["is_error"] == true {
+                    "I couldn’t validate that suggestion. No changes were made."
+                } else {
+                    result["content"].as_str().unwrap_or("No measurement was returned.")
+                };
+                return Ok(Self::answer(text));
             }
 
-            let (session_part, user_msg) = match last_user.split_once("The volunteer says:") {
+            let (session_part, user_msg) = match last_user.rsplit_once("The volunteer says:") {
                 Some((a, b)) => (a, b.trim()),
                 None => (last_user.as_str(), last_user.trim()),
             };
@@ -856,28 +983,28 @@ impl LlmProvider for DemoRuleProvider {
             let mut actions = Vec::new();
             let mut notes = Vec::new();
 
-            if ((low.contains("click") || low.contains("in-ear") || low.contains("iem") || low.contains("sunday") || low.contains("check") || low.contains("problem") || low.contains("fix"))
-                && session_part.to_ascii_lowercase().contains("click_on_main"))
-                || (low.contains("click") && (low.contains("in-ear") || low.contains("iem") || low.contains("out of main") || low.contains("band")))
-            {
-                actions.push(json!({
-                    "action": "set_output",
-                    "track": "Click",
-                    "output": { "destination": "Ext. Out", "channel": "3/4 (Band IEM)" }
-                }));
-                notes.push("Move Click off Main speakers and into Band In-Ears (3/4)".to_string());
+            let full_check = low.contains("check the set") || low.contains("fix all") || low.contains("sound check");
+            let practice = session_part.contains("Audio Rig: simulated ");
+            if (full_check || low.contains("click")) && session_part.contains("click_on_main") {
+                if !practice || !session_part.contains("3/4 (Band IEM)") || (low.contains("click") && !low.contains("band") && !low.contains("in-ear") && !low.contains("iem") && !full_check) {
+                    return Ok(Self::answer("Click is routed to Main. Confirm the dedicated monitor output in the Click strip’s routing controls before starting playback."));
+                }
+                actions.push(json!({"action":"set_output","track":"Click","output":{"destination":"Ext. Out","channel":"3/4 (Band IEM)"}}));
+                notes.push("Move Click from Main to Band In-Ears (3/4)".to_string());
             }
-
-            if !low.starts_with("add ")
-                && (low.contains("pastor") || low.contains("mic") || low.contains("silent") || low.contains("check") || low.contains("fix"))
-                && session_part.to_ascii_lowercase().contains("live_mic_silent")
+            if (full_check || (low.contains("pastor") && ["silent","hear","monitor","fix"].iter().any(|s| low.contains(s))))
+                && session_part.contains("live_mic_silent] Pastor Mic:") && practice
             {
-                actions.push(json!({ "action": "set_monitoring", "track": "Pastor Mic", "mode": "in" }));
-                notes.push("Turn Live On monitoring for Pastor Mic".to_string());
+                actions.push(json!({"action":"set_monitoring","track":"Pastor Mic","mode":"in"}));
+                notes.push("Enable monitoring for Pastor Mic after verifying the input".to_string());
             }
-
+            if full_check && practice && session_part.contains("eq_problem] Lead Vocal: Vocal track has no low cut") {
+                actions.push(json!({"action":"set_eq","track":"Lead Vocal","flat_first":false,
+                    "bands":[{"band":1,"on":true,"type":"low cut","freq_hz":100.0}]}));
+                notes.push("Add a 100 Hz low cut on Lead Vocal".to_string());
+            }
             if (low.contains("acoustic") && ["tin", "harsh", "boxy", "eq", "fix", "mud", "warm"].iter().any(|w| low.contains(w)))
-                || (["fix", "check", "problem"].iter().any(|w| low.contains(w)) && session_part.contains("Acoustic") && session_part.contains("EQ PROBLEMS"))
+                || (full_check && practice && session_part.contains("eq_problem] Acoustic:"))
             {
                 actions.push(json!({
                     "action": "set_eq",
@@ -893,7 +1020,7 @@ impl LlmProvider for DemoRuleProvider {
                 notes.push("Replace harsh Acoustic EQ spikes with a gentle curve".to_string());
             }
 
-            if (low.contains("vocal") || low.contains("singer"))
+            if (low.contains("lead vocal") || low.contains("singer")) && !low.contains("reverb") && !low.contains("delay") && !low.contains("monitor") && !low.contains("in-ear")
                 && ["buried", "louder", "up", "bring", "more", "hear", "top"].iter().any(|w| low.contains(w))
             {
                 actions.push(json!({ "action": "set_volume", "track": "Lead Vocal", "by_db": 3.5 }));
@@ -909,36 +1036,10 @@ impl LlmProvider for DemoRuleProvider {
                 notes.push("Lift Lead Vocal +3.5 dB with a 100 Hz low cut and gentle clarity".to_string());
             }
 
-            let trans_re = Regex::new(r"(?i)(?:transpose|move|put|key)\s+(?:.{0,40}?\s+)?(up|down)\s+(\d+|a\s+whole\s+step|a\s+half\s+step|one|two|three)").expect("valid regex");
-            if let Some(cap) = trans_re.captures(&low) {
-                let dir = if cap[1].eq_ignore_ascii_case("up") { 1 } else { -1 };
-                let amt = match cap[2].trim() {
-                    "a whole step" | "two" => 2,
-                    "a half step" | "one" => 1,
-                    "three" => 3,
-                    s => s.parse::<i32>().unwrap_or(2),
-                };
-                let song = Self::guess_song(user_msg, session_part);
-                actions.push(json!({ "action": "transpose_song", "song": song, "semitones": dir * amt }));
-                notes.push(format!("Transpose \"{song}\" by {:+} semitones", dir * amt));
-            }
-
-            let mute_re = Regex::new(r"(?i)\b(mute|unmute|leave out)\s+([a-z0-9 ]+?)(?:\s+in\s+([a-z0-9 ]+))?(?:[.!?]|$)").expect("valid regex");
-            if actions.is_empty() && let Some(cap) = mute_re.captures(user_msg) {
-                let verb = cap[1].to_ascii_lowercase();
-                let track = cap[2].trim();
-                let mut act = json!({ "action": "set_mute", "track": track, "on": verb != "unmute" });
-                if let Some(sm) = cap.get(3) {
-                    let s = sm.as_str().trim();
-                    if !s.is_empty() {
-                        act["song"] = json!(s);
-                    }
-                }
-                actions.push(act);
-                notes.push(format!("{} \"{track}\"", if verb == "unmute" { "Unmute" } else { "Mute" }));
-            }
-
             if actions.is_empty() && (low.contains("reverb") || low.contains("delay")) {
+                if !practice || (!low.contains("lead vocal") && !low.contains("b-delay")) {
+                    return Ok(Self::answer("Which channel and effect return should change? Specify the send and whether you want more or less."));
+                }
                 if low.contains("delay") {
                     actions.push(json!({
                         "action": "set_effect_macro",
@@ -975,8 +1076,8 @@ impl LlmProvider for DemoRuleProvider {
 
             if !actions.is_empty() {
                 let summary = format!(
-                    "Here's what I recommend: {}. Review the Change Slip and press Apply when ready.",
-                    notes.join("; ")
+                    "{}. Review the Change Slip before applying.",
+                    notes.join(". ")
                 );
                 return Ok(Self::emit(
                     &summary,
@@ -986,12 +1087,7 @@ impl LlmProvider for DemoRuleProvider {
                 ));
             }
 
-            let help = "I'm ready to help with Sunday's mix. Try asking:\n\
-                        - **\"Check the set for Sunday problems\"**\n\
-                        - **\"The lead vocal is getting buried\"**\n\
-                        - **\"The acoustic sounds harsh and boxy\"**\n\
-                        - **\"Transpose Goodness of God down 2 half steps\"**\n\
-                        - Or click **Auto-Fix Whole Mix** for a full safe checkup.";
+            let help = "I couldn’t match that to an offline command. Try **“Bring Drums down 2 dB”** or **“Mute Pastor Mic”**. For open-ended advice, use **Switch** to connect an AI provider.";
             Ok(Self::emit(help, "Offering Sunday sound tips.", None, &on_event))
         })
     }

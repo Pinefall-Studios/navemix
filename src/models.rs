@@ -144,6 +144,7 @@ pub enum RiskLevel {
 pub enum ProposalStatus {
     Pending,
     Applying,
+    Incomplete,
     Applied,
     Dismissed,
     Exported,
