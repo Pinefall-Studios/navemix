@@ -111,6 +111,7 @@ async function req<T>(path: string, body?: unknown): Promise<T> {
 }
 
 export const api = {
+  finishSetup: () => req<{ ok: boolean }>("/api/setup/finish", {}),
   getState: () => req<AppStatePayload>("/api/state"),
   chat: (message: string) => req<AppStatePayload>("/api/chat", { message }),
   applyProposal: (id: string) => req<AppStatePayload>(`/api/proposals/${id}/apply`, {}),
@@ -150,8 +151,8 @@ export const api = {
 
   // Sound Console & Discovery
   getConsoleConfig: () => req<ConsoleConfigPayload>("/api/console/config"),
-  updateConsoleConfig: (payload: ConsoleSettings) =>
-    req<{ console: ConsoleConfigPayload; state: AppStatePayload }>("/api/console/config", payload),
+  updateConsoleConfig: (payload: ConsoleSettings, fromPractice = false) =>
+    req<{ console: ConsoleConfigPayload; state: AppStatePayload }>("/api/console/config", { ...payload, require_connection: true, from_practice: fromPractice }),
   testConsoleConnection: (payload: { backend: string; host: string; port: number }) =>
     req<ConsoleProbeResult>("/api/console/test", payload),
   scanNetworkConsoles: () => req<{ discovered: DiscoveredConsole[] }>("/api/console/scan", {}),
@@ -159,6 +160,7 @@ export const api = {
   // MIDI Controller & Hardware Bridge
   getMidiStatus: () => req<MidiStatusPayload>("/api/midi/status"),
   updateMidiConfig: (payload: {
+    only_if_unset?: boolean;
     input_port?: string | null;
     output_port?: string | null;
     profile?: string;

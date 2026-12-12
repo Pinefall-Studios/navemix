@@ -2075,3 +2075,71 @@ textarea::placeholder, input::placeholder { color: var(--ink-muted); opacity: 1;
   .slip-dock + .composer textarea { height: 44px; }
   .slip-dock .slip-steps { max-height: 17vh; }
 }
+
+/* Hardware setup and recovery */
+.connection-warning {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 16px;
+  background: #322818;
+  color: #ffda97;
+  font-size: 13px;
+  line-height: 1.35;
+}
+.gear-dialog {
+  width: min(540px, calc(100vw - 24px));
+  max-width: none;
+  max-height: calc(100dvh - 28px);
+  margin: auto;
+  padding: 0;
+  color: var(--ink-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--bg-panel);
+}
+.gear-dialog[open] { display: flex; flex-direction: column; }
+.gear-dialog::backdrop { background: rgb(5 8 13 / 76%); }
+.gear-body { padding: 22px 26px 0; overflow-y: auto; overflow-wrap: anywhere; }
+.gear-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.gear-dialog h2 { margin: 18px 0 4px; font: 720 28px/1.15 var(--font-display); letter-spacing: -.025em; }
+.gear-dialog h3 { margin: 0; font-size: 16px; line-height: 1.25; }
+.gear-dialog p { margin: 4px 0 0; color: var(--ink-secondary); }
+.gear-dialog section { padding: 15px 0 18px; }
+.gear-dialog section:first-of-type { margin-top: 18px; }
+.gear-dialog section, .gear-dialog footer { border-top: 1px solid var(--border-strong); }
+.gear-dialog footer { padding: 14px 26px; background: var(--bg-bay); }
+.gear-dialog .btn { min-height: 38px; }
+.gear-dialog .gear-note { margin-top: 8px; font-size: 12px; }
+.gear-dialog .gear-ready { color: #86efac; }
+.gear-dialog .gear-error, .gear-error { color: #ffb3ab; overflow-wrap: anywhere; }
+.gear-dialog [role="alert"] { margin: 0 0 16px; }
+.gear-link {
+  background: none;
+  padding: 6px 0;
+  border: none;
+  color: var(--accent-bright);
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+}
+.gear-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+.gear-link:disabled { opacity: .6; }
+.device-row { padding: 8px 0; }
+.device-row p { margin: 0; font-size: 12px; }
+@media (max-width: 540px), (max-height: 600px) {
+  .gear-body { padding: 14px 16px 0; }
+  .gear-dialog h2 { font-size: 24px; margin-top: 12px; }
+  .gear-dialog h3 { font-size: 15px; }
+  .gear-dialog footer { padding: 10px 16px; }
+  .gear-dialog section:first-of-type { margin-top: 12px; }
+  .gear-dialog section { padding: 8px 0 14px; }
+  .gear-dialog .gear-link { min-height: 40px; }
+  .gear-dialog section .gear-link { text-align: right; }
+  .gear-dialog .brand { width: 115px; }
+  .connection-warning { padding-inline: 10px; font-size: 12px; }
+}
+.gear-auto { display: flex; align-items: center; gap: 9px; padding-top: 10px; font-size: 13px; cursor: pointer; }
+.gear-auto input { flex: none; width: 17px; height: 17px; margin: 0; accent-color: var(--accent); }
+.gear-dialog .gear-wait { margin: 0 0 12px; color: var(--accent-bright); }

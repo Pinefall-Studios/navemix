@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::error::{NaveMixError, Result};
 use crate::models::{db_to_percent, percent_to_db, utc_now_iso};
-use crate::storage::{MidiMapping, MidiMsgKind, MidiSettingsStore, MidiTargetAction};
+use crate::storage::{MidiMapping, MidiMsgKind, MidiSettings, MidiSettingsStore, MidiTargetAction};
 
 const MAX_ACTIVITY: usize = 24;
 const LEARN_TIMEOUT: Duration = Duration::from_secs(20);
@@ -322,9 +322,47 @@ pub enum MidiDispatch {
 pub type MidiDispatchFn = Arc<dyn Fn(MidiDispatch) + Send + Sync>;
 pub type MidiEventNotifyFn = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
+// CoreMIDI delivers changes from other applications on the first client's run loop.
+// Tokio worker threads do not pump it. Keep one client on a process-wide event thread
+// so the port lists stay current in both the CLI server and the desktop app.
+#[cfg(target_os = "macos")]
+fn start_midi_events() {
+    static START: std::sync::Once = std::sync::Once::new();
+    START.call_once(|| {
+        let (ready, started) = std::sync::mpsc::channel();
+        let worker = std::thread::Builder::new().name("CoreMIDI events".into()).spawn(move || {
+            let client = MidiInput::new("NaveMix-Events");
+            let _ = ready.send(());
+            if client.is_ok() {
+                core_foundation::runloop::CFRunLoop::run_current();
+            }
+        });
+        if worker.is_ok() {
+            let _ = started.recv_timeout(Duration::from_secs(2));
+        }
+    });
+}
+
+fn unique_port<P>(ports: Vec<P>, name: &str, label: impl Fn(&P) -> Option<String>) -> Result<P> {
+    let mut matches = ports.into_iter().filter(|p| label(p).as_deref() == Some(name));
+    let port = matches.next().ok_or_else(|| {
+        NaveMixError::NotFound(format!("Waiting for “{name}”. Check its power and USB cable."))
+    })?;
+    if matches.next().is_some() {
+        return Err(NaveMixError::Conflict(format!(
+            "More than one port is named “{name}”. Give each a unique name or unplug the extra device."
+        )));
+    }
+    Ok(port)
+}
+
 struct ActiveConnections {
     input_name: Option<String>,
-    _input_conn: Option<MidiInputConnection<()>>,
+    input_id: Option<String>,
+    output_id: Option<String>,
+    input_error: Option<String>,
+    output_error: Option<String>,
+    input_conn: Option<MidiInputConnection<()>>,
     output_name: Option<String>,
     output_conn: Option<MidiOutputConnection>,
 }
@@ -337,6 +375,7 @@ struct LearnState {
 pub struct MidiManager {
     store: Arc<MidiSettingsStore>,
     conns: Mutex<ActiveConnections>,
+    port_update: Mutex<()>,
     activity: RwLock<VecDeque<MidiActivityEvent>>,
     learn: Mutex<Option<LearnState>>,
     dispatch: RwLock<Option<MidiDispatchFn>>,
@@ -345,16 +384,23 @@ pub struct MidiManager {
 
 impl MidiManager {
     pub fn new(store: Arc<MidiSettingsStore>) -> Arc<Self> {
+        #[cfg(target_os = "macos")]
+        start_midi_events();
         let mut settings = store.get();
         if settings.mappings.is_empty() {
             settings.mappings = default_mappings_for_profile(&settings.profile);
-            store.save(settings);
+            let _ = store.save(settings);
         }
         Arc::new(Self {
             store,
+            port_update: Mutex::new(()),
             conns: Mutex::new(ActiveConnections {
                 input_name: None,
-                _input_conn: None,
+                input_id: None,
+                output_id: None,
+                input_error: None,
+                output_error: None,
+                input_conn: None,
                 output_name: None,
                 output_conn: None,
             }),
@@ -370,28 +416,20 @@ impl MidiManager {
         *self.notify.write().unwrap_or_else(|e| e.into_inner()) = Some(notify);
     }
 
-    pub fn list_ports() -> (Vec<String>, Vec<String>) {
-        let inputs = MidiInput::new("NaveMix-Scan")
-            .ok()
-            .map(|mi| {
-                mi.ports()
-                    .iter()
-                    .filter_map(|p| mi.port_name(p).ok())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+    fn list_ports() -> (Vec<String>, Vec<String>, Option<String>) {
+        let mut error = None;
+        let inputs = match MidiInput::new("NaveMix-Scan") {
+            Ok(mi) => mi.ports().iter().filter_map(|p| mi.port_name(p).ok()).collect(),
+            Err(e) => {
+                error = Some(format!("Cannot read MIDI inputs. Check your MIDI driver and permissions. {e}"));
+                vec![]
+            }
+        };
+        let outputs = MidiOutput::new("NaveMix-Scan").ok().map(|mo| {
+            mo.ports().iter().filter_map(|p| mo.port_name(p).ok()).collect()
+        }).unwrap_or_default();
 
-        let outputs = MidiOutput::new("NaveMix-Scan")
-            .ok()
-            .map(|mo| {
-                mo.ports()
-                    .iter()
-                    .filter_map(|p| mo.port_name(p).ok())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-
-        (inputs, outputs)
+        (inputs, outputs, error)
     }
 
     fn push_activity(&self, ev: MidiActivityEvent) {
@@ -406,73 +444,96 @@ impl MidiManager {
         }
     }
 
-    pub fn apply_saved_ports(self: &Arc<Self>) {
-        let cfg = self.store.get();
-        let _ = self.connect_ports(cfg.input_port.as_deref(), cfg.output_port.as_deref());
+    /// Keep the bridge alive without a browser open. Only reopen explicitly saved ports.
+    pub fn monitor_saved_ports(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let Some(manager) = weak.upgrade() else { break };
+                let cfg = manager.store.get();
+                if cfg.input_port.is_some() || cfg.output_port.is_some() {
+                    let _ = tokio::task::spawn_blocking(move || manager.apply_saved_ports()).await;
+                }
+            }
+        });
     }
 
-    pub fn connect_ports(
-        self: &Arc<Self>,
-        input_port: Option<&str>,
-        output_port: Option<&str>,
-    ) -> Result<()> {
-        let mut conns = self.conns.lock().unwrap_or_else(|e| e.into_inner());
+    pub fn apply_saved_ports(self: &Arc<Self>) {
+        let _update = self.port_update.lock().unwrap_or_else(|e| e.into_inner());
+        self.reconcile(&self.store.get());
+    }
 
-        // Drop old connections before opening new ones
-        conns._input_conn = None;
-        conns.input_name = None;
-        conns.output_conn = None;
-        conns.output_name = None;
+    fn reconcile(self: &Arc<Self>, cfg: &MidiSettings) {
+        // A missing input must never take down a working output, or vice versa.
+        let input = self.ensure_input(cfg.input_port.as_deref());
+        let output = self.ensure_output(cfg.output_port.as_deref());
+        let mut c = self.conns.lock().unwrap_or_else(|e| e.into_inner());
+        c.input_error = input.err().map(|e| e.to_string());
+        c.output_error = output.err().map(|e| e.to_string());
+    }
 
-        if let Some(in_name) = input_port.filter(|s| !s.trim().is_empty()) {
-            let mut midi_in = MidiInput::new("NaveMix-In")
-                .map_err(|e| NaveMixError::Backend(format!("MIDI input init failed: {e}")))?;
-            midi_in.ignore(Ignore::SysexAndTime);
-            let target = midi_in
-                .ports()
-                .into_iter()
-                .find(|p| midi_in.port_name(p).ok().as_deref() == Some(in_name))
-                .ok_or_else(|| {
-                    NaveMixError::NotFound(format!("MIDI input port '{in_name}' not found."))
-                })?;
-
-            let mgr_weak = Arc::downgrade(self);
-            let conn = midi_in
-                .connect(
-                    &target,
-                    "navemix-in",
-                    move |_stamp, raw, _| {
-                        if let Some(mgr) = mgr_weak.upgrade() {
-                            mgr.handle_incoming_bytes(raw);
-                        }
-                    },
-                    (),
-                )
-                .map_err(|e| NaveMixError::Backend(format!("Failed to open MIDI input '{in_name}': {e}")))?;
-
-            conns._input_conn = Some(conn);
-            conns.input_name = Some(in_name.to_string());
+    fn ensure_input(self: &Arc<Self>, name: Option<&str>) -> Result<()> {
+        let target = name.map(|name| {
+            let mut client = MidiInput::new("NaveMix-In")
+                .map_err(|e| NaveMixError::Backend(format!("MIDI input unavailable: {e}")))?;
+            client.ignore(Ignore::SysexAndTime);
+            let port = unique_port(client.ports(), name, |p| client.port_name(p).ok())?;
+            Ok::<_, NaveMixError>((client, port, name))
+        }).transpose();
+        let mut c = self.conns.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(Some((_, port, label))) = &target
+            && c.input_name.as_deref() == Some(*label) && c.input_id.as_ref() == Some(&port.id())
+        {
+            return Ok(());
         }
+        c.input_name = None;
+        c.input_id = None;
+        let old = c.input_conn.take();
+        drop(c);
+        // Closing an input can wait for a callback which itself sends MIDI feedback.
+        drop(old);
+        let Some((client, port, name)) = target? else { return Ok(()) };
+        let weak = Arc::downgrade(self);
+        let conn = client.connect(&port, "navemix-in", move |_, raw, _| {
+            if let Some(manager) = weak.upgrade() {
+                manager.handle_incoming_bytes(raw);
+            }
+        }, ()).map_err(|e| NaveMixError::Backend(format!(
+            "Cannot open input “{name}”. Close other MIDI apps and check permissions. {e}"
+        )))?;
+        let mut c = self.conns.lock().unwrap_or_else(|e| e.into_inner());
+        c.input_name = Some(name.into());
+        c.input_id = Some(port.id());
+        c.input_conn = Some(conn);
+        Ok(())
+    }
 
-        if let Some(out_name) = output_port.filter(|s| !s.trim().is_empty()) {
-            let midi_out = MidiOutput::new("NaveMix-Out")
-                .map_err(|e| NaveMixError::Backend(format!("MIDI output init failed: {e}")))?;
-            let target = midi_out
-                .ports()
-                .into_iter()
-                .find(|p| midi_out.port_name(p).ok().as_deref() == Some(out_name))
-                .ok_or_else(|| {
-                    NaveMixError::NotFound(format!("MIDI output port '{out_name}' not found."))
-                })?;
-
-            let conn = midi_out
-                .connect(&target, "navemix-out")
-                .map_err(|e| NaveMixError::Backend(format!("Failed to open MIDI output '{out_name}': {e}")))?;
-
-            conns.output_conn = Some(conn);
-            conns.output_name = Some(out_name.to_string());
+    fn ensure_output(&self, name: Option<&str>) -> Result<()> {
+        let target = name.map(|name| {
+            let client = MidiOutput::new("NaveMix-Out")
+                .map_err(|e| NaveMixError::Backend(format!("MIDI output unavailable: {e}")))?;
+            let port = unique_port(client.ports(), name, |p| client.port_name(p).ok())?;
+            Ok::<_, NaveMixError>((client, port, name))
+        }).transpose();
+        let mut c = self.conns.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(Some((_, port, label))) = &target
+            && c.output_name.as_deref() == Some(*label) && c.output_id.as_ref() == Some(&port.id())
+        {
+            return Ok(());
         }
-
+        c.output_name = None;
+        c.output_id = None;
+        c.output_conn = None;
+        drop(c);
+        let Some((client, port, name)) = target? else { return Ok(()) };
+        let conn = client.connect(&port, "navemix-out").map_err(|e| NaveMixError::Backend(format!(
+            "Cannot open output “{name}”. Close other MIDI apps and check permissions. {e}"
+        )))?;
+        let mut c = self.conns.lock().unwrap_or_else(|e| e.into_inner());
+        c.output_name = Some(name.into());
+        c.output_id = Some(port.id());
+        c.output_conn = Some(conn);
         Ok(())
     }
 
@@ -526,7 +587,7 @@ impl MidiManager {
                         scene_index: req.scene_index,
                     };
                     cfg.mappings.insert(0, new_map.clone());
-                    self.store.save(cfg);
+                    let _ = self.store.save(cfg);
 
                     let summary = format!(
                         "Learned Ch {} {:?} #{} -> {}",
@@ -695,13 +756,23 @@ impl MidiManager {
         }
     }
 
-    pub fn status_payload(&self) -> Value {
-        let (inputs, outputs) = Self::list_ports();
+    pub fn connection_summary(&self) -> Value {
         let cfg = self.store.get();
-        let (in_connected, out_connected) = {
-            let conns = self.conns.lock().unwrap_or_else(|e| e.into_inner());
-            (conns.input_name.clone(), conns.output_name.clone())
-        };
+        let c = self.conns.lock().unwrap_or_else(|e| e.into_inner());
+        json!({
+            "saved_input": cfg.input_port,
+            "saved_output": cfg.output_port,
+            "connected_input": c.input_name,
+            "connected_output": c.output_name,
+            "input_error": c.input_error,
+            "output_error": c.output_error,
+            "profile": cfg.profile,
+        })
+    }
+
+    pub fn status_payload(&self) -> Value {
+        let (inputs, outputs, scan_error) = Self::list_ports();
+        let cfg = self.store.get();
         let learning = {
             let mut lguard = self.learn.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(ref st) = *lguard {
@@ -723,12 +794,11 @@ impl MidiManager {
             .cloned()
             .collect();
 
-        json!({
+        let mut status = self.connection_summary();
+        let details = json!({
             "available_inputs": inputs,
+            "scan_error": scan_error,
             "available_outputs": outputs,
-            "connected_input": in_connected,
-            "connected_output": out_connected,
-            "profile": cfg.profile,
             "mirror_output": cfg.mirror_output,
             "mappings": cfg.mappings,
             "learning": learning,
@@ -739,7 +809,24 @@ impl MidiManager {
                 { "id": "allen_heath_midi", "label": "Allen & Heath USB-MIDI (Qu / SQ)", "subtitle": "Channel CC #7 faders, Note mutes & Program Change scenes" },
                 { "id": "custom_cc", "label": "Generic MIDI Controller (CC 1–8)", "subtitle": "Standard CC 1–8 faders, CC 21–28 mutes (Akai, Novation, Stream Deck)" }
             ]
-        })
+        });
+        if let (Some(summary), Value::Object(fields)) = (status.as_object_mut(), details) {
+            summary.extend(fields);
+        }
+        status
+    }
+
+    pub fn connect_first_input(self: &Arc<Self>, name: String) -> Result<Value> {
+        let _update = self.port_update.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cfg = self.store.get();
+        let (inputs, _, _) = Self::list_ports();
+        if cfg.input_port.is_some() || inputs.len() != 1 || inputs[0] != name {
+            return Err(NaveMixError::Conflict("MIDI ports changed. Select an input manually.".into()));
+        }
+        cfg.input_port = Some(name);
+        self.store.save(cfg.clone())?;
+        self.reconcile(&cfg);
+        Ok(self.status_payload())
     }
 
     pub fn update_config(
@@ -751,6 +838,7 @@ impl MidiManager {
         mappings: Option<Vec<MidiMapping>>,
         reset_profile_mappings: bool,
     ) -> Result<Value> {
+        let _update = self.port_update.lock().unwrap_or_else(|e| e.into_inner());
         let mut cfg = self.store.get();
         if let Some(ip) = input_port {
             cfg.input_port = ip.filter(|s| !s.trim().is_empty());
@@ -773,9 +861,8 @@ impl MidiManager {
         if let Some(maps) = mappings {
             cfg.mappings = maps;
         }
-        self.store.save(cfg.clone());
-        // Best-effort connect (return error if user explicitly chose a missing port)
-        self.connect_ports(cfg.input_port.as_deref(), cfg.output_port.as_deref())?;
+        self.store.save(cfg.clone())?;
+        self.reconcile(&cfg);
         Ok(self.status_payload())
     }
 }

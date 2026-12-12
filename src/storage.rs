@@ -764,11 +764,11 @@ impl ConsoleSettingsStore {
         self.data.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    pub fn update(&self, next: ConsoleSettings) -> ConsoleSettings {
+    pub fn update(&self, next: ConsoleSettings) -> Result<ConsoleSettings> {
         let mut guard = self.data.write().unwrap_or_else(|e| e.into_inner());
+        write_atomic_json(&self.path, &next, false)?;
         *guard = next;
-        let _ = write_atomic_json(&self.path, &*guard, false);
-        guard.clone()
+        Ok(guard.clone())
     }
 }
 
@@ -891,11 +891,11 @@ impl MidiSettingsStore {
         self.data.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    pub fn save(&self, next: MidiSettings) -> MidiSettings {
+    pub fn save(&self, next: MidiSettings) -> Result<()> {
         let mut guard = self.data.write().unwrap_or_else(|e| e.into_inner());
+        write_atomic_json(&self.path, &next, false)?;
         *guard = next;
-        let _ = write_atomic_json(&self.path, &*guard, false);
-        guard.clone()
+        Ok(())
     }
 }
 

@@ -288,6 +288,7 @@ impl NaveMixApp {
             }),
         );
         app.midi.apply_saved_ports();
+        app.midi.monitor_saved_ports();
         if allow_subscription_autodetect {
             app.audio_inputs.apply_saved_sources();
         }
@@ -449,7 +450,7 @@ impl NaveMixApp {
         let mut diagnostics = diagnose_session(&snap);
         diagnostics.extend(self.audio_inputs.diagnostics());
         let console_cfg = self.console_settings.get();
-        let midi_status = self.midi.status_payload();
+        let midi_status = self.midi.connection_summary();
         let audio_summary = self.audio_inputs.summary_payload();
 
         let cur_song = self.mixes.current_song();
@@ -492,11 +493,10 @@ impl NaveMixApp {
             },
             "imports": self.imports.folders(),
             "console": console_cfg,
-            "midi": {
-                "connected_input": midi_status["connected_input"],
-                "connected_output": midi_status["connected_output"],
-                "profile": midi_status["profile"],
-            },
+            "setup_needed": console_cfg.backend == "auto" && snap.backend == "simulated"
+                && midi_status["saved_input"].is_null() && midi_status["saved_output"].is_null()
+                && !self.home_dir.join("setup-complete").exists(),
+            "midi": midi_status,
             "audio_inputs": audio_summary,
         })
     }
@@ -1110,9 +1110,19 @@ impl NaveMixApp {
         })
     }
 
-    pub fn update_console_config(&self, next: ConsoleSettings) -> Value {
-        let saved = self.console_settings.update(next);
-        let new_backend = build_backend_from_config(&saved);
+    pub fn update_console_config(&self, next: ConsoleSettings, verify: bool) -> Result<Value> {
+        if verify && !console_catalog().iter().any(|entry| entry["id"] == next.backend) {
+            return Err(NaveMixError::Validation("Choose a supported console.".into()));
+        }
+        let new_backend = build_backend_from_config(&next);
+        if verify && !new_backend.ping() {
+            return Err(NaveMixError::BackendUnavailable(format!(
+                "No reply from {}:{}. Check power, network and address, then try again. Your current console is unchanged.",
+                next.host, next.port
+            )));
+        }
+        let saved = self.console_settings.update(next)?;
+
         self.set_backend(new_backend);
         self.audit.log(
             "console_switch",
@@ -1124,10 +1134,10 @@ impl NaveMixApp {
             }),
         );
         self.conversation.feed().emit("sync", json!({ "source": "console_switch" }));
-        json!({
+        Ok(json!({
             "console": self.console_config_payload(),
             "state": self.state_payload(),
-        })
+        }))
     }
 
     pub async fn test_console_connection(&self, backend: String, host: String, port: u16) -> Result<Value> {

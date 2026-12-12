@@ -1,13 +1,13 @@
 //! Church sound console catalog, native protocol connection probes, LAN discovery scanner, and local IPv4 discovery.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::backends::osc_mixer::{decode_osc_strings, encode_osc_message};
+use crate::backends::osc_mixer::{decode_osc_strings, encode_osc_message, is_info_reply};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ConsoleProbeResult {
@@ -24,6 +24,7 @@ pub struct ConsoleProbeResult {
 pub struct DiscoveredConsole {
     pub backend: String,
     pub label: String,
+    pub channels: usize,
     pub host: String,
     pub port: u16,
     pub detail: String,
@@ -181,9 +182,13 @@ pub fn probe_console(backend: &str, host: &str, port: u16) -> ConsoleProbeResult
             let pkt = encode_osc_message(info_addr, &[]);
             let res = UdpSocket::bind("0.0.0.0:0").and_then(|sock| {
                 sock.set_read_timeout(Some(Duration::from_millis(650)))?;
-                sock.send_to(&pkt, format!("{host}:{port}"))?;
+                sock.connect(format!("{host}:{port}"))?;
+                sock.send(&pkt)?;
                 let mut buf = [0u8; 1024];
-                let (n, _) = sock.recv_from(&mut buf)?;
+                let n = sock.recv(&mut buf)?;
+                if !is_info_reply(info_addr, &buf[..n]) {
+                    return Err(std::io::Error::other("Unexpected OSC reply"));
+                }
                 Ok(buf[..n].to_vec())
             });
             let elapsed = t0.elapsed().as_millis() as u64;
@@ -225,7 +230,7 @@ pub fn probe_console(backend: &str, host: &str, port: u16) -> ConsoleProbeResult
                     let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(800))?;
                     s.set_read_timeout(Some(Duration::from_millis(800)))?;
                     s.write_all(b"devstatus runmode\n")?;
-                    let mut r = BufReader::new(s);
+                    let mut r = BufReader::new(s.take(4096));
                     let mut line = String::new();
                     let _ = r.read_line(&mut line);
                     Ok(line.trim().to_string())
@@ -263,14 +268,15 @@ pub fn probe_console(backend: &str, host: &str, port: u16) -> ConsoleProbeResult
                     let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(700))?;
                     s.set_read_timeout(Some(Duration::from_millis(700)))?;
                     s.write_all(b"{\"cmd\":\"ping\",\"args\":{}}\n")?;
-                    let mut r = BufReader::new(s);
+                    let mut r = BufReader::new(s.take(4096));
                     let mut line = String::new();
                     r.read_line(&mut line)?;
                     Ok(line.trim().to_string())
                 });
             let elapsed = t0.elapsed().as_millis() as u64;
             match res {
-                Ok(line) if line.contains("ok") || !line.is_empty() => ConsoleProbeResult {
+                Ok(line) if serde_json::from_str::<Value>(&line)
+                    .is_ok_and(|reply| reply["ok"] == true && reply["result"] == "pong") => ConsoleProbeResult {
                     reachable: true,
                     backend: "ableton".into(),
                     host: host.into(),
@@ -329,6 +335,7 @@ pub fn scan_church_network() -> Vec<DiscoveredConsole> {
         found.push(DiscoveredConsole {
             backend: "ableton".into(),
             label: "Ableton Live 12 (Local)".into(),
+            channels: 16,
             host: "127.0.0.1".into(),
             port: 9877,
             detail: ab.detail,
@@ -347,7 +354,15 @@ pub fn scan_church_network() -> Vec<DiscoveredConsole> {
             let pkt = encode_osc_message(addr, &[]);
             if sock.send_to(&pkt, format!("255.255.255.255:{port}")).is_ok() {
                 let mut buf = [0u8; 1024];
-                while let Ok((n, peer)) = sock.recv_from(&mut buf) {
+                let deadline = Instant::now() + Duration::from_millis(320);
+                while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+                    if remaining.is_zero() || sock.set_read_timeout(Some(remaining)).is_err() {
+                        break;
+                    }
+                    let Ok((n, peer)) = sock.recv_from(&mut buf) else { break };
+                    if peer.port() != port || !is_info_reply(addr, &buf[..n]) {
+                        continue;
+                    }
                     let ip = peer.ip().to_string();
                     if !found.iter().any(|d| d.host == ip && d.port == port) {
                         let strs: Vec<String> = decode_osc_strings(&buf[..n])
@@ -357,6 +372,7 @@ pub fn scan_church_network() -> Vec<DiscoveredConsole> {
                         found.push(DiscoveredConsole {
                             backend: backend.into(),
                             label: label.into(),
+                            channels: if backend == "xair" { 18 } else { 32 },
                             host: ip,
                             port,
                             detail: if strs.is_empty() {

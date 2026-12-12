@@ -122,7 +122,9 @@ Output monitoring is off by default. It mixes enabled, unmuted native sources in
 
 ## Console connections
 
-In **Settings → Sound Console**, choose a backend, enter the host, port, and channel count, then use **Test Connection** and **Connect & Save**. For supported devices, **Scan Church Network** can help locate the desk.
+On the booth computer, **Connect your gear** searches for supported mixers and MIDI inputs. Choose **Connect** beside a device or **Use Practice Rig** to explore. Select **Practice Rig** in the header to reopen setup. For a desk with a known address, use **Settings → Sound Console**, select the adapter and enter the host, port and channel count. **Connect & Save** checks the connection before switching.
+
+Saved connections retry automatically. See the [booth guide](docs/user-guide.md#connect-the-booth) for discovery limits, MIDI setup and recovery.
 
 | Backend for `--backend` | Target | NaveMix default |
 | --- | --- | --- |

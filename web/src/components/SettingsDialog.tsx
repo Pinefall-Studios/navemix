@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { consoleTarget } from "../connections";
 import { api, saveBoothPin } from "../api";
 import type {
   AIAccountsPayload,
@@ -98,6 +99,7 @@ export function SettingsDialog({
   const [draftHost, setDraftHost] = useState<string>("127.0.0.1");
   const [draftPort, setDraftPort] = useState<number>(0);
   const [draftChannels, setDraftChannels] = useState<number>(16);
+  const [consoleError, setConsoleError] = useState("");
   const [consoleSaving, setConsoleSaving] = useState(false);
   const [consoleProbing, setConsoleProbing] = useState(false);
   const [probeResult, setProbeResult] = useState<ConsoleProbeResult | null>(null);
@@ -188,6 +190,18 @@ export function SettingsDialog({
       if (loginPollRef.current) window.clearInterval(loginPollRef.current);
     };
   }, [loadAI, loadConsole, loadMidi, loadNetwork]);
+
+  // Keep hot-plug and saved-port recovery visible even when no controller sends data.
+  useEffect(() => {
+    if (tab !== "midi" || midiBusy) return;
+    const timer = window.setInterval(() => void loadMidi(), 2500);
+    return () => window.clearInterval(timer);
+  }, [tab, loadMidi, midiBusy]);
+
+  useEffect(() => {
+    setProbeResult(null);
+    setConsoleError("");
+  }, [draftHost, draftPort, draftBackend]);
 
   // Refresh MIDI status immediately when SSE delivers a live MIDI event
   useEffect(() => {
@@ -351,20 +365,28 @@ export function SettingsDialog({
     }
   };
 
-  const handleSaveConsole = async () => {
+  const handleSaveConsole = async (device?: DiscoveredConsole) => {
+    const target = device ? consoleTarget(device, appState.console) : {
+      backend: draftBackend,
+      host: draftHost.trim() || "127.0.0.1",
+      port: draftPort,
+      channels: draftChannels,
+    };
     setConsoleSaving(true);
+    setConsoleError("");
+    setProbeResult(null);
     try {
-      const res = await api.updateConsoleConfig({
-        backend: draftBackend,
-        host: draftHost.trim() || "127.0.0.1",
-        port: draftPort,
-        channels: draftChannels,
-      });
+      const res = await api.updateConsoleConfig(target);
       setConsoleData(res.console);
+      setDraftBackend(target.backend);
+      setDraftHost(target.host);
+      setDraftPort(target.port);
+      setDraftChannels(target.channels);
+      setDiscovered(null);
       onStateUpdated(res.state);
-      onNotify(`Sound console switched to ${consoleData?.catalog.find((c) => c.id === draftBackend)?.label ?? draftBackend}.`);
+      onNotify(`Sound console switched to ${res.console.catalog.find(c => c.id === target.backend)?.label ?? target.backend}.`);
     } catch (e) {
-      onNotify((e as Error).message, "error");
+      setConsoleError((e as Error).message);
     } finally {
       setConsoleSaving(false);
     }
@@ -394,7 +416,9 @@ export function SettingsDialog({
       const res = await api.updateMidiConfig(patch);
       setMidiData(res.midi);
       onStateUpdated(res.state);
-      if (toastMsg) onNotify(toastMsg);
+      if (patch.input_port && res.midi.input_error) onNotify(res.midi.input_error, "error");
+      else if (patch.output_port && res.midi.output_error) onNotify(res.midi.output_error, "error");
+      else if (toastMsg) onNotify(toastMsg);
     } catch (e) {
       onNotify((e as Error).message, "error");
     } finally {
@@ -786,15 +810,15 @@ export function SettingsDialog({
           <div className="settings-panel">
             <div className="ai-active-strip">
               <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
-                <span className={`lamp ${consoleData.connected ? "green" : "red"}`} />
+                <span className={`lamp ${appState.live.connected ? "green" : "red"}`} />
                 <div>
                   <div style={{ fontSize: 13.5, fontWeight: 700 }}>
-                    Current Console: {consoleData.catalog.find((c) => c.id === consoleData.active_backend)?.label ?? consoleData.active_backend}
+                    Current Console: {consoleData.catalog.find((c) => c.id === appState.live.backend)?.label ?? appState.live.backend}
                   </div>
                   <div className="muted-copy" style={{ fontSize: 12 }}>
-                    {consoleData.connected
-                      ? "Connected and ready for live control."
-                      : consoleData.error || "Not connected — choose your console below."}
+                    {appState.live.connected
+                      ? appState.live.backend === "simulated" ? "Practice only. No live desk is in use." : "Connected."
+                      : appState.live.backend_error || "No response. Retrying automatically."}
                   </div>
                 </div>
               </div>
@@ -822,24 +846,21 @@ export function SettingsDialog({
                     <button
                       type="button"
                       className="btn btn-sm btn-primary"
-                      onClick={() => {
-                        pickConsoleType(d.backend);
-                        setDraftHost(d.host);
-                        setDraftPort(d.port);
-                        onNotify(`Filled ${d.label} (${d.host}:${d.port}) — click Connect & Save.`);
-                      }}
+                      disabled={consoleSaving}
+                      onClick={() => void handleSaveConsole(d)}
                     >
-                      Use Found
+                      Connect
                     </button>
                   </div>
                 ))}
               </div>
             )}
 
+            {consoleError && discovered?.length ? <p role="alert" className="gear-error">{consoleError}</p> : null}
             <div className="console-grid">
               {consoleData.catalog.map((c) => {
                 const selected = draftBackend === c.id;
-                const liveNow = consoleData.active_backend === c.id;
+                const liveNow = appState.live.backend === c.id;
                 return (
                   <button
                     key={c.id}
@@ -912,6 +933,7 @@ export function SettingsDialog({
                   </label>
                 )}
 
+                {consoleError && !discovered?.length && <p role="alert" className="gear-error">{consoleError}</p>}
                 {probeResult && (
                   <div
                     className="ai-notice"
@@ -965,6 +987,7 @@ export function SettingsDialog({
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
                 <div>
                   <div style={{ fontWeight: 700, fontSize: 13.5 }}>Hardware MIDI Ports</div>
+                  {midiData.scan_error && <p className="gear-error">{midiData.scan_error}</p>}
                   <div className="muted-copy" style={{ fontSize: 12 }}>
                     Connect a physical fader surface (X-Touch, APC, Stream Deck) or send MIDI directly to your Yamaha / Allen &amp; Heath console.
                   </div>
@@ -998,7 +1021,7 @@ export function SettingsDialog({
                   <select
                     className="select-dark"
                     disabled={midiBusy}
-                    value={midiData.connected_input ?? ""}
+                    value={midiData.saved_input ?? ""}
                     onChange={(e) =>
                       void saveMidiUpdate(
                         { input_port: e.target.value || null },
@@ -1007,12 +1030,16 @@ export function SettingsDialog({
                     }
                   >
                     <option value="">None (Disconnected)</option>
-                    {midiData.available_inputs.map((p) => (
+                    {midiData.saved_input && !midiData.available_inputs.includes(midiData.saved_input) && (
+                      <option value={midiData.saved_input}>{midiData.saved_input} (offline)</option>
+                    )}
+                    {[...new Set(midiData.available_inputs)].map((p) => (
                       <option key={p} value={p}>
                         {p}
                       </option>
                     ))}
                   </select>
+                  {midiData.input_error && <span className="gear-error">{midiData.input_error} Retrying automatically.</span>}
                 </label>
 
                 <label className="field-col">
@@ -1020,7 +1047,7 @@ export function SettingsDialog({
                   <select
                     className="select-dark"
                     disabled={midiBusy}
-                    value={midiData.connected_output ?? ""}
+                    value={midiData.saved_output ?? ""}
                     onChange={(e) =>
                       void saveMidiUpdate(
                         { output_port: e.target.value || null },
@@ -1029,12 +1056,16 @@ export function SettingsDialog({
                     }
                   >
                     <option value="">None (Disconnected)</option>
-                    {midiData.available_outputs.map((p) => (
+                    {midiData.saved_output && !midiData.available_outputs.includes(midiData.saved_output) && (
+                      <option value={midiData.saved_output}>{midiData.saved_output} (offline)</option>
+                    )}
+                    {[...new Set(midiData.available_outputs)].map((p) => (
                       <option key={p} value={p}>
                         {p}
                       </option>
                     ))}
                   </select>
+                  {midiData.output_error && <span className="gear-error">{midiData.output_error} Retrying automatically.</span>}
                 </label>
               </div>
 

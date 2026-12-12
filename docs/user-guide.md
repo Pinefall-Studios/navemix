@@ -10,7 +10,7 @@ Start with the [Practice Rig](installation.md#3-start-a-practice-session). The f
 
 ### 1. Save the starting point
 
-Check for **Practice Rig** in the header and **Built-in AI** in the assistant. On smaller screens, use **Ask** for the assistant and **Board** for the mixer.
+If setup opens, select **Use Practice Rig**. Check for **Practice Rig** in the header and **Built-in AI** in the assistant. On smaller screens, use **Ask** for the assistant and **Board** for the mixer.
 
 1. Open **Sound Board** and check that **Mix** shows **Way Maker**.
 2. Find **01 Lead Vocal**. Its starting level is **−8.5 dB**.
@@ -84,9 +84,22 @@ Under **Room**, select a template or enter a fact such as “Lead vocal is on In
 
 ## Connect the booth
 
+On first launch, **Connect your gear** searches from the booth computer. To return, select **Practice Rig** or the disconnected **MIDI** indicator in the header. A tablet shows the booth computer’s devices.
+
+- **Soundboard** — Join the mixer’s network and allow local network access if prompted. NaveMix looks for X32/M32, X-Air/MR18, WING and local Ableton Live with NaveMixLink. Select **Connect** beside the correct address. For other adapters or networks that block broadcast traffic, choose **Enter IP manually**.
+- **MIDI controller** — Connect the controller to the booth computer. Choose **Connect** next to its input. MIDI messages can operate the mix immediately, so check the profile and mappings in **MIDI settings** before moving a fader. Choose a feedback output separately if needed.
+- **Waiting for gear** — Before powering up a device, you can enable automatic connection for a single mixer or MIDI input. Leave setup open. If several appear in a search, pick one yourself. Closing setup cancels the search for new devices. Saved equipment still reconnects.
+- **Practice** — Choose **Use Practice Rig** to continue without a soundboard. A connected MIDI controller can operate the practice mix.
+
+### If equipment drops out
+
+NaveMix retries the current desk at its configured address and checks saved MIDI ports by name every two seconds. The warning clears when connections return. Select **Check connections** or **View found gear** to see what is missing. If the desk changed IP, check the new address before reconnecting. For missing MIDI ports, check USB power and cables, close other apps using the port and check the driver. If two ports share a name, rename one or unplug the extra device. To stop retrying a port, choose **None (Disconnected)** under **Settings → MIDI Controller**.
+
+### Verify control and signal
+
 Treat the console connection and the audio feed as two separate checks.
 
-1. **Control.** Save a scene on the desk or a copy of your Live set. In **Settings → Sound Console**, select your [adapter](../README.md#console-connections), enter its address and port if required, then choose **Test Connection** and **Connect & Save**. During rehearsal, move an unused channel slightly and verify the same channel changes on the desk. Return it to its starting level.
+1. **Control.** Save a scene on the desk or a copy of your Live set. For manual setup in **Settings → Sound Console**, select your [adapter](../README.md#console-connections), enter its address and port if required, then choose **Test Connection** and **Connect & Save**. During rehearsal, move an unused channel slightly and verify the same channel changes on the desk. Return it to its starting level.
 2. **Signal.** Open **Audio In**. For the booth mic, choose **+ Enable Local Mic**. For an interface, choose the device and mono channel or stereo pair, then **+ Add Input**. Repeat for each source. Speak into one mic at a time and check its meter.
 3. **Matching.** Leave a room mic on **Room / Reference Only**. For a dedicated input, use **Route to Sound Board** to associate it with the matching strip. Verify the actual patch and monitoring on the desk or in Live. To see separate vocal and instrument meters, send separate USB channels from the desk.
 4. **Assistant.** Keep the built-in assistant or [connect a provider](how-it-works.md#choose-an-assistant). Verify the active provider and read the proposed changes before applying.

@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Brand } from "./components/Brand";
 import { ApiError, api, boothPin, saveBoothPin } from "./api";
 import { syncActiveBrowserCaptures } from "./audioBrowser";
 import { ChatPane } from "./components/ChatPane";
 import { CheckpointsDialog } from "./components/CheckpointsDialog";
+import { Connections, localBooth } from "./components/Connections";
 import { HeaderBar } from "./components/HeaderBar";
 import { HelpDialog } from "./components/HelpDialog";
 import { ImportDialog } from "./components/ImportDialog";
@@ -36,6 +37,8 @@ export function App() {
   const [streamTool, setStreamTool] = useState("");
   const [showImport, setShowImport] = useState(false);
   const [showCheckpoints, setShowCheckpoints] = useState(false);
+  const [showGear, setShowGear] = useState(false);
+  const firstLoad = useRef(true);
   const [showHelp, setShowHelp] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId | null>(null);
   const [midiPulse, setMidiPulse] = useState(false);
@@ -81,6 +84,10 @@ export function App() {
     try {
       const next = await api.getState();
       setPinRequired(false);
+      if (firstLoad.current) {
+        firstLoad.current = false;
+        setShowGear(localBooth && next.setup_needed);
+      }
       setState(next);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
@@ -303,8 +310,21 @@ export function App() {
         onPlayToggle={() => runLiveCmd(state.live.is_playing ? "stop" : "play")}
         onTempoChange={(bpm) => runLiveCmd("set_tempo", { bpm })}
         onUndo={() => runLiveCmd("undo")}
+        onOpenGear={() => setShowGear(true)}
         onOpenSettings={(initial) => setSettingsTab(initial)}
         onOpenHelp={() => setShowHelp(true)}
+      />
+
+      <Connections
+        state={state}
+        open={showGear}
+        onOpen={() => setShowGear(true)}
+        onClose={(target) => {
+          setShowGear(false);
+          if (target) setSettingsTab(target);
+        }}
+        onState={setState}
+        onNotify={notify}
       />
 
       <main className={wideBoard && tab === "mixer" ? "workspace-grid wide-board" : "workspace-grid"} data-mobile-view={mobileView}>

@@ -1118,6 +1118,7 @@ dependencies = [
  "axum",
  "chrono",
  "clap",
+ "core-foundation",
  "cpal",
  "dotenvy",
  "flate2",

@@ -124,6 +124,18 @@ pub fn decode_osc_strings(pkt: &[u8]) -> Vec<String> {
     out
 }
 
+/// Ignore echoes, unrelated UDP traffic and empty OSC queries.
+pub fn is_info_reply(address: &str, packet: &[u8]) -> bool {
+    let parts = decode_osc_strings(packet);
+    let Some(path) = parts.first() else { return false };
+    let expected = match address {
+        "/?" => path == "/?" || path == "/",
+        "/xinfo" => path == "/xinfo" || path == "/info",
+        _ => path == address,
+    };
+    expected && parts.get(1).is_some_and(|tags| tags.starts_with(',') && tags.len() > 1)
+}
+
 /// Behringer X32 / X-Air piecewise-linear fader law (-70..+10 dB -> 0.0..1.0).
 pub fn db_to_x32_fader(db: f64) -> f32 {
     let v = if db <= -70.0 {
@@ -269,12 +281,13 @@ impl X32OscBackend {
         sock.set_read_timeout(Some(self.timeout))?;
         sock.set_write_timeout(Some(self.timeout))?;
         let target = format!("{}:{}", self.host, self.port);
-        sock.send_to(&pkt, &target).map_err(|e| {
+        sock.connect(&target)?;
+        sock.send(&pkt).map_err(|e| {
             NaveMixError::BackendUnavailable(format!("OSC send to {target} failed: {e}"))
         })?;
         if expect_reply {
             let mut buf = [0u8; 2048];
-            let (n, _) = sock.recv_from(&mut buf).map_err(|e| {
+            let n = sock.recv(&mut buf).map_err(|e| {
                 NaveMixError::BackendUnavailable(format!(
                     "{} at {target} did not reply: {e}",
                     self.kind.display_name()
@@ -323,7 +336,7 @@ impl X32OscBackend {
             }
         }
         let (ok, info) = match self.send_osc(self.kind.info_address(), &[], true) {
-            Ok(Some(pkt)) => {
+            Ok(Some(pkt)) if is_info_reply(self.kind.info_address(), &pkt) => {
                 let strs = decode_osc_strings(&pkt);
                 let label = strs
                     .into_iter()
@@ -332,8 +345,7 @@ impl X32OscBackend {
                     .join(" ");
                 (true, if label.is_empty() { None } else { Some(label) })
             }
-            Ok(None) => (true, None),
-            Err(_) => (false, None),
+            _ => (false, None),
         };
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         guard.last_ping = Some((Instant::now(), ok, info.clone()));

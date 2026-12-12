@@ -187,7 +187,18 @@ export interface ConsoleSettings {
   channels: number;
 }
 
+export interface MidiConnection {
+  saved_input: string | null;
+  saved_output: string | null;
+  connected_input: string | null;
+  connected_output: string | null;
+  input_error: string | null;
+  output_error: string | null;
+  profile: string;
+}
+
 export interface AppStatePayload {
+  setup_needed: boolean;
   live: SessionSnapshot;
   diagnostics: DiagnosticItem[];
   ai: {
@@ -217,11 +228,7 @@ export interface AppStatePayload {
   };
   imports: Record<string, number>;
   console?: ConsoleSettings;
-  midi?: {
-    connected_input: string | null;
-    connected_output: string | null;
-    profile: string;
-  };
+  midi: MidiConnection;
   audio_inputs?: AudioInputsSummary;
 }
 
@@ -325,6 +332,7 @@ export interface ConsoleProbeResult {
 }
 
 export interface DiscoveredConsole {
+  channels: number;
   backend: string;
   label: string;
   host: string;
@@ -363,12 +371,10 @@ export interface MidiActivityEvent {
   ts: string;
 }
 
-export interface MidiStatusPayload {
+export interface MidiStatusPayload extends MidiConnection {
+  scan_error: string | null;
   available_inputs: string[];
   available_outputs: string[];
-  connected_input: string | null;
-  connected_output: string | null;
-  profile: string;
   mirror_output: boolean;
   mappings: MidiMapping[];
   learning: {

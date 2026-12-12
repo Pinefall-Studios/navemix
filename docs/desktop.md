@@ -17,7 +17,7 @@ To update, quit NaveMix, back up the [local data](../README.md#local-data-and-up
 
 ## First sound check
 
-1. On a new profile with no environment overrides, look for **Practice Rig** and **Built-in AI**. Existing profiles can reconnect saved equipment and AI accounts. Check both labels before moving a fader.
+1. On a new profile, **Connect your gear** searches for network mixers and MIDI inputs. Choose **Use Practice Rig** or [connect the booth](user-guide.md#connect-the-booth). For practice, check for **Practice Rig** and **Built-in AI**. Existing profiles can reconnect saved equipment and AI accounts. Check both labels before moving a fader.
 2. Open **Snapshots**, save a baseline and [try a practice mix](user-guide.md#run-a-practice-sound-check). The practice assistant uses built-in rules. For a connected model, open **Settings → AI Accounts** and [test the selected provider](how-it-works.md#choose-an-assistant).
 3. Choose **Audio In** to select the booth microphone or interface. Allow microphone access if prompted. Keep monitoring off until you have checked the output path. Choose the connected desk separately in Settings.
 4. When you finish, quit the app to stop local monitoring and disconnect remotes. Check playback on the desk or in Live separately.

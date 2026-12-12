@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { waitingForMidi } from "../connections";
 import { Brand } from "./Brand";
 import type { AppStatePayload, AudioInputMeterReading, MeterReading, SettingsTabId } from "../types";
 
@@ -10,6 +11,7 @@ interface Props {
   onPlayToggle: () => void;
   onTempoChange: (bpm: number) => void;
   onUndo: () => void;
+  onOpenGear: () => void;
   onOpenSettings: (tab: SettingsTabId) => void;
   onOpenHelp: () => void;
 }
@@ -37,6 +39,7 @@ export function HeaderBar({
   onTempoChange,
   onUndo,
   onOpenSettings,
+  onOpenGear,
   onOpenHelp,
 }: Props) {
   const { live } = state;
@@ -54,6 +57,7 @@ export function HeaderBar({
 
   const baseName = BACKEND_LABELS[live.backend] ?? live.backend;
   const rigLabel = live.connected ? baseName : `${baseName} (Offline)`;
+  const retryMidi = waitingForMidi(state.midi);
   const midiConnected = Boolean(state.midi?.connected_input || state.midi?.connected_output);
 
   const audioSummary = state.audio_inputs;
@@ -90,7 +94,7 @@ export function HeaderBar({
         <button
           type="button"
           className="status-pill status-pill-btn"
-          onClick={() => onOpenSettings("console")}
+          onClick={live.backend === "simulated" || !live.connected ? onOpenGear : () => onOpenSettings("console")}
           title={
             live.backend_error ??
             (live.backend === "simulated"
@@ -131,16 +135,16 @@ export function HeaderBar({
         <button
           type="button"
           className={`status-pill status-pill-btn ${midiPulse ? "midi-active-flash" : ""}`}
-          aria-label={midiConnected ? "MIDI connected" : "MIDI off"}
-          onClick={() => onOpenSettings("midi")}
+          aria-label={retryMidi ? "Retrying MIDI connection" : midiConnected ? "MIDI connected" : "MIDI off"}
+          onClick={retryMidi || !midiConnected ? onOpenGear : () => onOpenSettings("midi")}
           title={
-            midiConnected
+            retryMidi ? "Check saved MIDI ports" : midiConnected
               ? `MIDI connected (${state.midi?.connected_input || state.midi?.connected_output}) — click to configure`
               : "Connect a MIDI fader controller or USB-MIDI console"
           }
         >
-          <span className={`lamp ${midiPulse ? "amber" : midiConnected ? "green" : ""}`} />
-          MIDI{!midiConnected && <span className="midi-off">Off</span>}
+          <span className={`lamp ${retryMidi || midiPulse ? "amber" : midiConnected ? "green" : ""}`} />
+          MIDI{retryMidi ? " retrying" : !midiConnected && <span className="midi-off">Off</span>}
         </button>
       </div>
 

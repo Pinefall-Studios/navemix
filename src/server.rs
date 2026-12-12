@@ -98,8 +98,12 @@ fn err_response(err: NaveMixError) -> Response {
 
 // --- Core Session & Chat Handlers ---
 
-async fn get_state(State(s): State<ServerState>) -> impl IntoResponse {
-    Json(s.app.state_payload())
+async fn get_state(State(s): State<ServerState>) -> Response {
+    // A desk that's powered down can take a full socket timeout to poll.
+    match tokio::task::spawn_blocking(move || s.app.state_payload()).await {
+        Ok(state) => Json(state).into_response(),
+        Err(err) => err_response(NaveMixError::Internal(err.to_string())),
+    }
 }
 
 async fn get_notes(State(s): State<ServerState>) -> impl IntoResponse {
@@ -436,15 +440,39 @@ async fn get_console_config(State(s): State<ServerState>) -> impl IntoResponse {
     Json(s.app.console_config_payload())
 }
 
+async fn finish_setup(State(s): State<ServerState>) -> Response {
+    match std::fs::write(s.app.home_dir.join("setup-complete"), b"1") {
+        Ok(()) => Json(json!({"ok": true})).into_response(),
+        Err(err) => err_response(err.into()),
+    }
+}
+
+#[derive(Deserialize)]
+struct ConsoleConfigBody {
+    #[serde(flatten)]
+    config: ConsoleSettings,
+    #[serde(default)]
+    require_connection: bool,
+    #[serde(default)]
+    from_practice: bool,
+}
+
 async fn post_console_config(
     State(s): State<ServerState>,
-    Json(body): Json<ConsoleSettings>,
+    Json(body): Json<ConsoleConfigBody>,
 ) -> Response {
-    let _operation = match s.app.conversation.begin_operation() {
-        Ok(guard) => guard,
-        Err(err) => return err_response(err),
-    };
-    Json(s.app.update_console_config(body)).into_response()
+    let result = tokio::task::spawn_blocking(move || {
+        let _operation = s.app.conversation.begin_operation()?;
+        if body.from_practice && (s.app.backend().name() != "simulated" || s.app.snapshot().is_playing) {
+            return Err(NaveMixError::Conflict("The mixer is in use. Select a desk manually.".into()));
+        }
+        s.app.update_console_config(body.config, body.require_connection)
+    }).await;
+    match result {
+        Ok(Ok(payload)) => Json(payload).into_response(),
+        Ok(Err(err)) => err_response(err),
+        Err(err) => err_response(NaveMixError::Internal(err.to_string())),
+    }
 }
 
 #[derive(Deserialize)]
@@ -487,9 +515,18 @@ async fn get_midi_status(State(s): State<ServerState>) -> impl IntoResponse {
     Json(s.app.midi.status_payload())
 }
 
+// Missing fields leave a port alone. Explicit JSON null must actually disconnect it.
+fn midi_port_patch<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Option<Option<String>>, D::Error> {
+    Option::deserialize(d).map(Some)
+}
+
 #[derive(Deserialize)]
 struct MidiConfigBody {
+    #[serde(default)]
+    only_if_unset: bool,
+    #[serde(default, deserialize_with = "midi_port_patch")]
     input_port: Option<Option<String>>,
+    #[serde(default, deserialize_with = "midi_port_patch")]
     output_port: Option<Option<String>>,
     profile: Option<String>,
     mirror_output: Option<bool>,
@@ -502,20 +539,27 @@ async fn post_midi_config(
     State(s): State<ServerState>,
     Json(body): Json<MidiConfigBody>,
 ) -> Response {
-    match s.app.midi.update_config(
-        body.input_port,
-        body.output_port,
-        body.profile,
-        body.mirror_output,
-        body.mappings,
-        body.reset_profile_mappings,
-    ) {
-        Ok(midi_status) => Json(json!({
-            "midi": midi_status,
-            "state": s.app.state_payload(),
-        }))
-        .into_response(),
-        Err(e) => err_response(e),
+    let result = tokio::task::spawn_blocking(move || {
+        let midi_status = if body.only_if_unset {
+            let input = body.input_port.flatten()
+                .ok_or_else(|| NaveMixError::Validation("Choose a MIDI input.".into()))?;
+            s.app.midi.connect_first_input(input)?
+        } else {
+            s.app.midi.update_config(
+                body.input_port,
+                body.output_port,
+                body.profile,
+                body.mirror_output,
+                body.mappings,
+                body.reset_profile_mappings,
+            )?
+        };
+        Ok(json!({ "midi": midi_status, "state": s.app.state_payload() }))
+    }).await;
+    match result {
+        Ok(Ok(payload)) => Json(payload).into_response(),
+        Ok(Err(err)) => err_response(err),
+        Err(err) => err_response(NaveMixError::Internal(err.to_string())),
     }
 }
 
@@ -897,6 +941,7 @@ pub fn create_api_router(
         .route("/api/ai/logout", post(post_ai_logout))
         .route("/api/ai/test", post(post_ai_test))
         // Console hardware & discovery
+        .route("/api/setup/finish", post(finish_setup))
         .route("/api/console/config", get(get_console_config).post(post_console_config))
         .route("/api/console/test", post(post_console_test))
         .route("/api/console/scan", post(post_console_scan))

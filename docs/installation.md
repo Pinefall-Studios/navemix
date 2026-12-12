@@ -53,7 +53,7 @@ For a **first installation**, run this from the directory containing `Cargo.toml
 cargo run --locked -- serve --backend simulated --provider demo
 ```
 
-Cargo compiles the server on the first run. Wait for `NaveMix listening on http://127.0.0.1:8765`, then open [the console](http://127.0.0.1:8765) on that computer. Leave the terminal open. Press **Ctrl+C** in the terminal when you want to stop the server.
+Cargo compiles the server on the first run. Wait for `NaveMix listening on http://127.0.0.1:8765`, then open [the console](http://127.0.0.1:8765) on that computer. If **Connect your gear** opens, select **Use Practice Rig**. Leave the terminal open. Press **Ctrl+C** in the terminal when you want to stop the server.
 
 > [!IMPORTANT]
 > **Already using NaveMix in the booth?** A saved AI provider can override `--provider demo`. Audio inputs, monitoring and MIDI ports can also reconnect. To practice separately, use a new settings folder with one of the commands below **instead of** the command above. Port 8766 keeps this session separate from a server on 8765.
