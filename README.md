@@ -1,106 +1,224 @@
-# <img src="web/public/navemix-mark.svg" alt="" width="36" align="absmiddle"> NaveMix
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="web/public/navemix-logo.svg">
+    <img alt="NaveMix" src="brand/navemix-on-light.svg" width="320">
+  </picture>
+</h1>
 
-**Live sound for church teams.**
+<p align="center"><strong>Live sound for church teams</strong></p>
 
-Run sound check, patch microphones, and save a mix for each song. Tell NaveMix what you hear, like “I’m losing the lead vocal when the band comes in.” Review the suggested changes on a Change Slip and choose **Apply** when you’re ready. **Auto-Fix Whole Mix** applies changes immediately and saves before and after snapshots.
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#audio-inputs">Audio inputs</a> ·
+  <a href="#console-connections">Consoles</a> ·
+  <a href="#ai-accounts-and-configuration">Configuration</a> ·
+  <a href="#command-line-and-integrations">CLI &amp; MCP</a> ·
+  <a href="#troubleshooting">Troubleshooting</a> ·
+  <a href="#contributing">Contributing</a> ·
+  <a href="LICENSE">MIT license</a>
+</p>
 
-Try the practice rig offline, connect a mixing console, or run a set in Ableton Live. NaveMix is written in Rust with a React console. It was inspired by Biola University’s [Holy Sound](https://biola.io/articles/2026/holy-sound-gloo-ai-hackathon) project.
+NaveMix runs on the sound booth computer and opens in a browser. Volunteers can practice on a simulated board, check microphones, prepare a setlist, and control a connected mixer or Ableton Live.
 
-## Quick Start
+Tell the assistant **“The lead vocal is getting buried.”** It shows a *Change Slip* with the channel, level, and EQ changes it recommends. You can review the steps before applying them. The built-in practice assistant works offline after installation.
 
-### 1. Build the Web UI (if not already built)
-```bash
-cd web && npm ci && npm run build && cd ..
+[![NaveMix Practice Rig showing ten channels, two effects returns, and a pending two-step change for Lead Vocal](docs/images/practice-rig.png)](docs/images/practice-rig.png)
+
+## Quick start
+
+Start with the **Practice Rig**. You don't need a mixer, microphone, Ableton Live, or an AI account.
+
+Install [Git](https://git-scm.com/downloads), [stable Rust with Cargo](https://rustup.rs/), and [Node.js](https://nodejs.org/en/download) with npm. Use Node 22 or newer. On macOS, install the Xcode Command Line Tools. On Debian or Ubuntu, install the native build tools and [ALSA development files](https://github.com/RustAudio/cpal#linux-build-dependencies) with `sudo apt install build-essential pkg-config libasound2-dev`.
+
+Run these commands in a terminal. The first build downloads dependencies.
+
+```sh
+git clone https://github.com/Pinefall-Studios/navemix.git
+cd navemix
+npm ci --prefix web
+npm run build --prefix web
+cargo run --locked -- serve --backend simulated --provider demo
 ```
 
-### 2. Run NaveMix
-```bash
-cargo run -- serve
+Open **[http://127.0.0.1:8765](http://127.0.0.1:8765)**. Look for **Practice Rig** and **Built-in AI**. Leave the terminal running while you mix. Press **Ctrl+C** there to stop the server.
+
+> **Already use NaveMix?** A saved provider can override `--provider demo`, and enabled audio inputs, monitoring, and MIDI ports can reconnect at startup. For an isolated practice session on macOS or Linux, use `NAVEMIX_HOME="$(mktemp -d)" cargo run --locked -- serve --backend simulated --provider demo`. The temporary folder keeps practice settings separate from your usual room.
+
+### Your first sound check
+
+1. Open **Snapshots**, enter `Before rehearsal`, and select **Save Snapshot**, then **Done**.
+2. Choose **The lead vocal is getting buried** in the assistant. In the default demo, the Change Slip proposes raising Lead Vocal by 3.5 dB and adjusting two EQ bands.
+3. Select **Apply 2 changes** to see the fader move, or **Not now** to dismiss the suggestion.
+4. Open **Snapshots** and restore `Before rehearsal`. Try another request, such as “Move Click to the band in-ears.”
+
+The Practice Rig simulates the board and meters. **Play** changes the simulated transport state. To hear actual multitrack playback, use a playback system such as Ableton Live.
+
+> **Before connecting a live rig**
+>
+> Chat proposals wait for approval. Manual controls, MIDI commands, snapshot restores, and **Auto-Fix Whole Mix** can change the mix immediately. Auto-Fix saves before and after snapshots. A snapshot covers level, pan, mute, sends, and EQ by track name. Keep a separate scene or set backup on the desk or in Live for routing and other settings.
+
+## Audio inputs
+
+Open **Audio In** in the header or **Settings → Audio Inputs**. You can use several sources at once, subject to your computer and drivers.
+
+| Source | How to connect |
+| --- | --- |
+| Booth microphone | Select **+ Enable Local Mic** and grant microphone access on the booth computer. |
+| USB mic, line input, or multichannel interface | Select the device, then all channels, one mono channel, or a stereo pair. Add another source to split out more channels from the same device. |
+| Mixer USB card, virtual loopback, or network audio | Install the appropriate driver. The source must appear as an input device in the operating system. |
+| Browser microphone | Select **+ Add Browser Mic** on the device with the mic. The tab sends meter and spectrum readings to the server. It does not stream the microphone audio to the speakers. |
+
+Watch the peak and RMS levels, clipping indicator, and five frequency bands. A ringing alert identifies a frequency worth investigating. Confirm it by listening before changing EQ.
+
+Use **Route to Sound Board** to show a source on an existing strip, or **+ Strip** to create one on a backend that supports new channels. This associates readings with a track. Set the physical audio routing on your mixer or in Live.
+
+Output monitoring is off by default. It mixes enabled, unmuted native sources independently of the console faders. Select an isolated headphone output and start at low volume. A mic near a speaker can still feed back.
+
+## Console connections
+
+In **Settings → Sound Console**, choose a backend, enter the host, port, and channel count, then use **Test Connection** and **Connect & Save**. For supported devices, **Scan Church Network** can help locate the desk.
+
+| Backend for `--backend` | Target | NaveMix default |
+| --- | --- | --- |
+| `simulated` | Practice Rig | Local |
+| `ableton` | Ableton Live 12 with NaveMixLink | TCP 9877 |
+| `x32` | Behringer X32 / Midas M32 | OSC over UDP 10023 |
+| `xair` | Behringer XR18 / XR16, Midas MR18 | OSC over UDP 10024 |
+| `wing` | Behringer WING | OSC over UDP 2223 |
+| `osc_generic` | Generic OSC endpoint | UDP 8000 |
+| `yamaha_rcp` | Yamaha TF, QL, CL, DM3, DM7 | TCP 49280 |
+| `ah_sq`, `ah_qu` | Allen & Heath SQ, Qu | MIDI over TCP 51325 |
+| `ah_avantis` | Allen & Heath Avantis / dLive | MIDI over TCP 51326 |
+| `soundcraft_ui` | Soundcraft Ui12, Ui16, Ui24R | TCP 80 |
+
+These are the [adapters in the codebase](src/backends/). Hardware support varies by model and firmware. The hardware mixer adapters keep a local view of channel settings and do not stream the desk's own meters. Use a separate audio input for live metering. Test a spare channel during rehearsal and confirm the result on the desk before relying on control, recall, or undo.
+
+### Ableton Live 12
+
+1. Run `cargo run --locked -- install-ableton` from the checkout. It links [NaveMixLink](ableton_remote/NaveMixLink/__init__.py) into `~/Music/Ableton/User Library/Remote Scripts`. For a custom User Library, put the entire `NaveMixLink` folder in its `Remote Scripts` directory.
+2. Restart Live. In **Settings → Link, Tempo & MIDI**, select **NaveMixLink** in one Control Surface slot.
+3. Run `cargo run --locked -- serve --backend ableton` or connect from **Sound Console**. The bundled bridge listens on `127.0.0.1:9877`.
+
+Keep the checkout available while Live uses the link. For offline work, eligible Change Slips that create tracks offer **Download .als file**.
+
+### MIDI controllers
+
+In **Settings → MIDI Controller**, choose an input, select an action and channel under **Interactive MIDI Learn**, then press **Learn Next Control** and move the hardware control. Choose an output separately if your controller accepts feedback.
+
+## Songs, stems, and room notes
+
+- **Songs** lets you select a song and work on its mix. Use distinct, consistent track names so saved mixes can match the right channels.
+- **Room** stores details that carry between sessions, such as “The pastor uses input 2” and “Band in-ears are on outputs 3/4.”
+- **Import Stems** browses folders on the booth computer. Choose a song folder and select **Import This Folder**. Review the proposed parts and routing. Use WAV or AIFF for native level, tempo, and key analysis.
+
+To try importing without a song library, run this in a second terminal from the checkout.
+
+```sh
+cargo run --locked -- demo-stems
 ```
-Open **http://127.0.0.1:8765**. On a fresh installation, NaveMix looks for NaveMixLink on `127.0.0.1:9877`. If it can’t connect, it opens the **Practice Rig**. To start in practice mode explicitly, run `cargo run -- serve --backend simulated --provider demo`.
 
-### 3. Build a Release Binary
-```bash
-cargo build --release
-./target/release/navemix serve
+This generates nine WAV files in `~/Music/NaveMixDemoStems/Way Maker Demo`. Use `--out` to choose a different parent folder.
+
+## AI accounts and configuration
+
+Select **Settings → AI Accounts** to switch providers. The built-in assistant uses local rules for common sound-check requests. For a connected provider, sign into its CLI on the booth computer or supply your own API key.
+
+| Mode | `NAVEMIX_PROVIDER` | Setup |
+| --- | --- | --- |
+| Offline practice | `demo` | No account |
+| Automatic | `auto` | Checks API keys, then signed-in CLIs in server mode, then falls back to demo |
+| CLI accounts | `claude-subscription`, `chatgpt-subscription`, `google-subscription`, `antigravity-cli` | Install and sign in to `claude`, `codex`, `gemini`, or `agy`, respectively |
+| Direct API | `anthropic`, `openai`, `gemini`, `openrouter`, `gloo` | Set the matching key in [the configuration example](.env.example) or in Settings |
+
+Connected providers can receive your prompts, room notes, channel names, and audio analysis summaries. Check the selected provider before sending sensitive details. Provider usage may incur charges.
+
+For a local configuration, copy [`.env.example`](.env.example) to `.env` if you don't already have one. Restart the server after changing environment variables.
+
+| Setting | Purpose |
+| --- | --- |
+| `NAVEMIX_BACKEND` | Backend on startup. With no explicit choice or saved console, `auto` tries Live and falls back to the simulator. |
+| `NAVEMIX_MIXER_HOST`, `NAVEMIX_MIXER_PORT`, `NAVEMIX_MIXER_CHANNELS` | Connection details for an explicitly selected backend |
+| `NAVEMIX_ABLETON_HOST`, `NAVEMIX_ABLETON_PORT` | Bridge address for automatic Live detection |
+| `NAVEMIX_PROVIDER`, `NAVEMIX_MODEL`, `NAVEMIX_BASE_URL` | Provider, model override, and optional API endpoint |
+| `NAVEMIX_HOME` | Absolute path for state and a `Parts` subdirectory |
+| `NAVEMIX_ALLOWED_ROOTS` | Extra folders the server may browse, separated by the platform path separator |
+| `NAVEMIX_LAN_PIN`, `NAVEMIX_URL` | Remote booth PIN and optional MCP target URL |
+
+An explicit `--backend` takes priority over a saved console, which takes priority over `NAVEMIX_BACKEND`. A specific provider saved in **AI Accounts** takes priority over `--provider` and `NAVEMIX_PROVIDER`. Select **Other providers → Use Auto** to let the startup provider setting take effect.
+
+### Local data and upgrades
+
+By default NaveMix stores room notes, song mixes, snapshots, device settings, AI settings, and session logs under `~/.navemix`. Generated parts go in `~/Music/NaveMix/Parts`. Back up both directories before moving computers. Treat `.env`, `ai_settings.json`, network settings, and session logs as private. Saved API keys are stored in local JSON.
+
+Upgrading from HolySound? Use `navemix` in launcher and MCP commands. NaveMix reuses `~/.holysound` and `~/Music/Holy Sound/Parts` in place if their respective new directories are absent. Matching `NAVEMIX_*` variables take priority over `HOLYSOUND_*`. Existing booth PINs and HolySoundLink paths remain supported. Enable only one Live bridge at a time.
+
+## Tablet access
+
+On a trusted booth network, start the server with `cargo run --locked -- serve --lan`. Open the printed address on the tablet and enter the PIN shown in the terminal. Manage access under **Settings → Church Wi-Fi & iPad**. Add `--backend simulated --provider demo` for practice.
+
+The default server listens on the local computer. `--lan` listens on all IPv4 interfaces and serves plain HTTP. The PIN controls remote API access but does not encrypt traffic. Keep the console off public networks. Browser microphones require a [secure context](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia), typically localhost or HTTPS. Booth inputs still work when a tablet connects over HTTP.
+
+## Command line and integrations
+
+Run `cargo run --locked -- --help` to list commands. For a release build, run `cargo build --locked --release` and use `./target/release/navemix` in place of `cargo run --locked --`. Keep the built `web/dist` in the checkout or place it under `web/dist` beside the executable.
+
+| Command | Purpose |
+| --- | --- |
+| `navemix serve --help` | Show host, port, PIN, backend, and provider options |
+| `navemix demo-stems --help` | Choose a folder, song name, BPM, and duration |
+| `navemix install-ableton` | Link the Live control surface |
+| `navemix eval` | Run nine simulated scenarios. Add `--live-ai` to use the configured provider. |
+| `navemix mcp` | Start a Model Context Protocol server over standard input and output |
+
+### MCP and HTTP
+
+With `NAVEMIX_URL` unset, `navemix mcp` starts a separate simulator and reads the usual saved settings. To share the running console session with an MCP client, use a configuration like this and replace the executable path.
+
+```json
+{
+  "mcpServers": {
+    "navemix": {
+      "command": "/absolute/path/to/navemix/target/release/navemix",
+      "args": ["mcp", "--url", "http://127.0.0.1:8765"]
+    }
+  }
+}
 ```
 
----
+Start with `session_state` or `session_notes`. Some [MCP tools](src/mcp.rs), including `direct_command` and `expert_mode`, can change a connected rig immediately. Give access only to trusted clients.
 
-## Upgrading from HolySound
+The [HTTP API](src/server.rs) exposes JSON state at `/api/state` and `/api/audio/status`, plus server-sent events at `/api/events` and `/api/meters`. Remote API clients with PIN protection enabled must supply the booth PIN, for example in the `X-NaveMix-Pin` header.
 
-- Use `navemix` in launch scripts and MCP client commands. Run `navemix mcp` for the local server.
-- Fresh installs use `~/.navemix` and `~/Music/NaveMix/Parts`. NaveMix reuses `~/.holysound` and `~/Music/Holy Sound/Parts` in place when the corresponding new directory is absent. It leaves your files where they are.
-- `NAVEMIX_*` settings take precedence over matching `HOLYSOUND_*` settings. The console still reads saved booth PINs and accepts the old `X-HolySound-Pin` header.
-- Existing HolySoundLink symlinks can keep using this checkout. To switch names in Live, run `navemix install-ableton` and select **NaveMixLink** in place of **HolySoundLink**. Enable only one bridge at a time.
+## Troubleshooting
 
-## AI accounts and offline practice
+| Symptom | What to check |
+| --- | --- |
+| The browser says “NaveMix is running” without a board | Run `npm ci --prefix web` and `npm run build --prefix web` from the repository root, then restart the Rust server. |
+| Port 8765 is busy | Use `--port 8766` with `serve` and open the corresponding URL. |
+| A mic is missing or silent | Grant OS microphone permission, check the selected channel and mute, then use **Rescan Devices**. Browser sources may need **Start Browser Mic** after a refresh. |
+| The console connects but meters stay flat | Check the audio interface or mixer USB feed in **Audio Inputs**. The network control connection alone does not provide an audio stream. |
+| A folder is missing | Browse from **Home** or an attached volume on the booth computer. For an additional API import path, set `NAVEMIX_ALLOWED_ROOTS` and restart. |
+| Live does not connect | Check the User Library path, the enabled control surface, and the TCP port. Restart Live after installing the script. |
 
-Choose a provider in **Settings → AI Accounts** or configure it in `.env`.
+## Contributing
 
-| Provider | How to Connect |
-|---|---|
-| **Google Antigravity CLI (`agy`)** | Install [Antigravity CLI](https://antigravity.google) (`agy login`) — select **Google Antigravity CLI** (Gemini 4 & Claude models) |
-| **Claude Pro / Max / Team (`claude`)** | Install [Claude Code](https://claude.ai) (`claude auth login`) — select **Claude Subscription** |
-| **ChatGPT Plus / Pro / Team (`codex`)** | Install [OpenAI Codex](https://github.com/openai/codex) (`codex login`) — select **ChatGPT Subscription** |
-| **Direct API Keys** | Anthropic (`ANTHROPIC_API_KEY`), OpenAI (`OPENAI_API_KEY`), Google AI Studio (`GEMINI_API_KEY`), OpenRouter, or Gloo AI |
-| **Built-in Practice AI** | Always available offline with zero account or network required |
+[Open an issue](https://github.com/Pinefall-Studios/navemix/issues) with the steps to reproduce, expected result, OS, and backend. For hardware reports, include the model and firmware. Remove keys, PINs, room details, and personal file paths from logs.
 
----
+For frontend development, start the Rust server in practice mode on port 8765 and run `npm run dev --prefix web` in another terminal. Vite serves the console on port 5173 and proxies `/api` to Rust. The [React web client](web/src/), [audio engine](src/audio_input.rs), [console adapters](src/backends/), and [assistant](src/ai/) are good starting points.
 
-## Supported Church Sound Consoles & MIDI Controllers
+Before submitting a pull request, add a regression test for behavior changes and run the checks below. Describe which scenarios you exercised in simulation and which you tested on hardware.
 
-Configure live under **Settings → Sound Console / MIDI Controller / Church Wi-Fi** (no server restart needed):
-
-- **Behringer & Midas:** X32 / M32 (UDP OSC `:10023`), WING (UDP OSC `:2223`), X-Air XR18 / XR16 / MR18 (UDP OSC `:10024`), with one-click LAN broadcast scan
-- **Yamaha:** TF1/3/5, QL1/5, CL1/3/5, DM3, DM7, Rivage via official **TCP RCP (`:49280`)**
-- **Allen & Heath:** SQ-5/6/7 (`:51325`), Qu-16/24/32 (`:51325`), Avantis / dLive (`:51326`) via official **TCP MIDI**
-- **Soundcraft:** Ui12 / Ui16 / Ui24R (`:80`) via official **SETD network protocol**
-- **Ableton Live 12:** Multitrack & live mic rig via `NaveMixLink` (`:9877`)
-- **Native Multi-Source Audio Input Engine (CoreAudio / WASAPI / ALSA + Web Audio):** Capture your local built-in microphone alongside any number of USB mics, multi-channel USB/Thunderbolt audio interfaces (Focusrite, MOTU, Apollo, UMC), digital console USB cards (X32/SQ/Yamaha), Line-In/Aux, Dante, Continuity iPhone mics, virtual loopbacks (BlackHole/Loopback/Teams), and browser/remote mics simultaneously — with real-time 10 Hz LED metering, 5-band FFT spectrum, feedback/ringing detection, per-channel patching, and optional feedback-safe headphone monitoring
-- **Native MIDI Bridge (CoreMIDI / WinMM / ALSA):** Connect hardware fader surfaces (Mackie Control / Behringer X-Touch, Akai, Stream Deck) or USB-MIDI consoles with interactive **MIDI Learn** and motorized fader feedback
-- **Church Wi-Fi & iPad Access:** Run with `--lan` and toggle live 4-digit booth PIN protection right from Settings
-
----
-
-## CLI Commands
-
-| Command | Description |
-|---|---|
-| `navemix serve [--port 8765] [--lan] [--pin 1234] [--backend auto\|simulated\|ableton\|x32]` | Start the web console server (with optional church Wi-Fi LAN PIN protection) |
-| `navemix eval [--live-ai]` | Run the 9-scenario Sunday sound-tech evaluation suite |
-| `navemix mcp [--url http://127.0.0.1:8765]` | Run the 15-tool MCP JSON-RPC 2.0 stdio server for Claude Desktop / Cursor / Codex |
-| `navemix demo-stems [--out ~/Music/Demo]` | Generate a realistic 9-stem worship song folder for testing stem import & DSP |
-| `navemix install-ableton` | Symlink `ableton_remote/NaveMixLink` into Ableton Live's User Library Remote Scripts |
-
----
-
-## Testing & Verification
-
-```bash
-cargo test
-cargo clippy --all-targets -- -D warnings
-cargo run -- eval
+```sh
+cargo test --locked
+cargo clippy --locked --all-targets -- -D warnings
+cargo run --locked -- eval
+npm run build --prefix web
 ```
-
----
-
-## Project Layout
-
-- `src/models.rs` — Strongly-typed session, track, EQ, proposal, and fader-law models
-- `src/eq.rs` — 8-band EQ transfer curves & holistic Sunday diagnostics
-- `src/parts.rs` — 21 canonical church part tracks & stereo L/R pairing
-- `src/storage.rs` — Crash-safe atomic JSON/JSONL persistence (`RoomMemory`, `FolderMemory`, `SongMixMemory`, `ImportMemory`, `AISettingsStore`, `SessionAuditLog`)
-- `src/audio.rs` — Native WAV/AIFF parser, loudness, click BPM, Goertzel key detection, 24-bit mixdown, vendor `.als` reader
-- `src/audio_input.rs` — Multi-source live audio capture engine (`cpal`), shared-device channel demuxing, 1024-pt FFT spectrum & feedback detector, browser mic ingest, and optional safe monitor output
-- `src/actions.rs` — 33 typed `Action` variants, validation, safety risk levels, and fuzzy `Executor`
-- `src/backends/` — `SessionBackend` trait + `SimulatedBackend`, `AbletonBackend` (TCP), `als_writer` (Live 12 `.als`), `OscMixerBackend` (X32/M32 UDP)
-- `src/ai/` — Streaming API providers, Claude/ChatGPT/Google subscription CLI bridges, `Conversation`, and multi-specialist `Expert Mode`
-- `src/app.rs` & `src/server.rs` — Application coordinator + Axum HTTP/SSE server + LAN PIN middleware
-- `src/mcp.rs` — 15-tool stdio MCP server
-- `ableton_remote/NaveMixLink/__init__.py` — Ableton Live 12 embedded Python Control Surface script
-- `web/` — Dark-console React + TypeScript + Vite frontend
 
 ## License
 
-NaveMix is open source under the [MIT License](LICENSE). The console uses Bricolage Grotesque under the [SIL Open Font License](web/public/bricolage-grotesque-license.txt).
+NaveMix is open source under the [MIT License](LICENSE). Copyright © 2026 NaveMix contributors.
+
+The web build includes the NaveMix license, notices for React, React DOM, and Scheduler, and the [SIL Open Font License for Bricolage Grotesque](web/public/bricolage-grotesque-license.txt). Third-party dependencies retain their respective licenses.
+
+NaveMix was inspired by Biola University's [Holy Sound](https://biola.io/articles/2026/holy-sound-gloo-ai-hackathon) project.

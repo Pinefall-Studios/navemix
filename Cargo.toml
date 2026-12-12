@@ -2,7 +2,9 @@
 name = "navemix"
 version = "0.2.0"
 edition = "2024"
-description = "Reliable Rust church sound console, AI assistant, and DAW/OSC controller"
+description = "Live sound console and mix assistant for church teams"
+repository = "https://github.com/Pinefall-Studios/navemix"
+readme = "README.md"
 license = "MIT"
 
 [dependencies]

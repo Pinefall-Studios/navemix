@@ -2,10 +2,17 @@
   "name": "navemix-console",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Pinefall-Studios/navemix.git",
+    "directory": "web"
+  },
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "postbuild": "node scripts/licenses.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
