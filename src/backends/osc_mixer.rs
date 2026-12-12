@@ -1,5 +1,8 @@
 //! Zero-dependency UDP OSC 1.0 driver for Behringer X32/M32, X-Air (XR18/MR18), Behringer WING, and Generic OSC consoles.
 
+mod readback;
+mod x32_eq;
+
 use std::collections::BTreeMap;
 use std::net::UdpSocket;
 use std::sync::Mutex;
@@ -146,8 +149,10 @@ pub fn db_to_x32_fader(db: f64) -> f32 {
         0.5 + ((db + 10.0) / 20.0) * 0.5
     } else if db >= -30.0 {
         0.25 + ((db + 30.0) / 20.0) * 0.25
+    } else if db >= -60.0 {
+        (db + 70.0) / 160.0
     } else {
-        (((db + 70.0) / 40.0) * 0.25).max(0.0)
+        (db + 90.0) / 480.0
     };
     v as f32
 }
@@ -166,6 +171,7 @@ pub struct X32OscBackend {
     port: u16,
     timeout: Duration,
     state: Mutex<OscState>,
+    probe: Mutex<()>,
 }
 
 impl X32OscBackend {
@@ -180,6 +186,10 @@ impl X32OscBackend {
             _ => 32,
         };
         let count = channels.clamp(1, max_ch);
+        let mut flat = default_flat_eq();
+        if kind == OscConsoleKind::X32 {
+            flat.bands.truncate(4);
+        }
         let slate = color_rgb("slate").unwrap_or(0x737B87);
         let returns = vec![
             ReturnState {
@@ -193,7 +203,7 @@ impl X32OscBackend {
                 solo: false,
                 output: RoutingSide { route_type: "Master".into(), channel: String::new() },
                 devices: Vec::new(),
-                eq: Some(default_flat_eq()),
+                eq: Some(flat.clone()),
                 meter: MeterReading::default(),
             },
             ReturnState {
@@ -207,7 +217,7 @@ impl X32OscBackend {
                 solo: false,
                 output: RoutingSide { route_type: "Master".into(), channel: String::new() },
                 devices: Vec::new(),
-                eq: Some(default_flat_eq()),
+                eq: Some(flat.clone()),
                 meter: MeterReading::default(),
             },
         ];
@@ -239,7 +249,7 @@ impl X32OscBackend {
                     SendLevel { return_index: 1, return_name: "FX2 Delay".into(), level_db: -70.0 },
                 ],
                 devices: Vec::new(),
-                eq: Some(default_flat_eq()),
+                eq: Some(flat.clone()),
                 clips: Vec::new(),
                 meter: MeterReading::default(),
                 keeps_key: false,
@@ -264,6 +274,7 @@ impl X32OscBackend {
             host,
             port,
             timeout: Duration::from_millis(450),
+            probe: Mutex::new(()),
             state: Mutex::new(OscState {
                 tracks,
                 returns,
@@ -275,6 +286,12 @@ impl X32OscBackend {
     }
 
     fn send_osc(&self, address: &str, args: &[OscArg], expect_reply: bool) -> Result<Option<Vec<u8>>> {
+        // UDP send succeeds even if the destination has disappeared.
+        if !expect_reply && self.kind == OscConsoleKind::X32 && !self.cached_ping().0 {
+            return Err(NaveMixError::BackendUnavailable(
+                "X32 is offline. No change sent. Wait for reconnection and try again.".into(),
+            ));
+        }
         let pkt = encode_osc_message(address, args);
         let sock = UdpSocket::bind("0.0.0.0:0")
             .map_err(|e| NaveMixError::BackendUnavailable(format!("UDP bind failed: {e}")))?;
@@ -312,6 +329,16 @@ impl X32OscBackend {
         })
     }
 
+    fn strip_prefix(&self, idx: usize, is_return: bool) -> Result<String> {
+        if !is_return {
+            return self.ch_prefix(idx);
+        }
+        if idx >= self.state.lock().unwrap_or_else(|e| e.into_inner()).returns.len() {
+            return Err(NaveMixError::Validation("FX return index out of range.".into()));
+        }
+        Ok(format!("/fxrtn/{:02}", idx + 1))
+    }
+
     fn fader_path(&self, pref: &str) -> String {
         match self.kind {
             OscConsoleKind::Wing => format!("{pref}/fdr"),
@@ -327,14 +354,17 @@ impl X32OscBackend {
     }
 
     fn cached_ping(&self) -> (bool, Option<String>) {
-        {
+        // Only one caller probes and initializes the strips during a transition.
+        let _probe = self.probe.lock().unwrap_or_else(|e| e.into_inner());
+        let was_connected = {
             let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if let Some((ts, ok, ref info)) = guard.last_ping
                 && ts.elapsed() < Duration::from_secs(3)
             {
                 return (ok, info.clone());
             }
-        }
+            matches!(guard.last_ping, Some((_, true, _)))
+        };
         let (ok, info) = match self.send_osc(self.kind.info_address(), &[], true) {
             Ok(Some(pkt)) if is_info_reply(self.kind.info_address(), &pkt) => {
                 let strs = decode_osc_strings(&pkt);
@@ -347,6 +377,11 @@ impl X32OscBackend {
             }
             _ => (false, None),
         };
+        if ok && !was_connected && self.kind == OscConsoleKind::X32
+            && let Err(error) = self.read_inputs()
+        {
+            tracing::warn!(%error, "Could not read X32 input values");
+        }
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         guard.last_ping = Some((Instant::now(), ok, info.clone()));
         (ok, info)
@@ -429,14 +464,17 @@ impl SessionBackend for X32OscBackend {
         Err(NaveMixError::Backend("Hardware FX returns are fixed on the mixer.".into()))
     }
 
-    fn rename_track(&self, track_index: usize, new_name: &str, _is_return: bool) -> Result<Value> {
+    fn rename_track(&self, track_index: usize, new_name: &str, is_return: bool) -> Result<Value> {
+        if is_return {
+            return Err(NaveMixError::Validation("This control is unavailable on FX returns.".into()));
+        }
         let pref = self.ch_prefix(track_index)?;
         let short: String = new_name.chars().take(12).collect();
         let addr = match self.kind {
             OscConsoleKind::Wing => format!("{pref}/name"),
             _ => format!("{pref}/config/name"),
         };
-        let _ = self.send_osc(&addr, &[OscArg::Str(short.clone())], false);
+        self.send_osc(&addr, &[OscArg::Str(short.clone())], false)?;
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let tr = &mut guard.tracks[track_index];
         let old = std::mem::replace(&mut tr.name, short.clone());
@@ -449,7 +487,10 @@ impl SessionBackend for X32OscBackend {
         Err(NaveMixError::Backend("Cannot delete a hardware mixer channel; mute it instead.".into()))
     }
 
-    fn set_track_color(&self, track_index: usize, color_name: &str, _is_return: bool) -> Result<Value> {
+    fn set_track_color(&self, track_index: usize, color_name: &str, is_return: bool) -> Result<Value> {
+        if is_return {
+            return Err(NaveMixError::Validation("This control is unavailable on FX returns.".into()));
+        }
         let pref = self.ch_prefix(track_index)?;
         let code = match color_name {
             "coral" | "crimson" => 1,
@@ -464,24 +505,19 @@ impl SessionBackend for X32OscBackend {
             OscConsoleKind::Wing => format!("{pref}/col"),
             _ => format!("{pref}/config/color"),
         };
-        let _ = self.send_osc(&addr, &[OscArg::Int(code)], false);
+        self.send_osc(&addr, &[OscArg::Int(code)], false)?;
         self.state.lock().unwrap_or_else(|e| e.into_inner()).tracks[track_index].color = color_name.to_string();
         Ok(json!({ "index": track_index, "color": color_name }))
     }
 
     fn set_volume(&self, track_index: usize, db: f64, is_return: bool) -> Result<Value> {
         let clamped = round_n(db.clamp(-70.0, 10.0), 2);
+        let pref = self.strip_prefix(track_index, is_return)?;
         if is_return {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(r) = guard.returns.get_mut(track_index) {
-                r.volume_db = clamped;
-                let addr = format!("/fxrtn/{:02}/mix/fader", track_index + 1);
-                let _ = self.send_osc(&addr, &[OscArg::Float(db_to_x32_fader(clamped))], false);
-                return Ok(json!({ "volume_db": clamped }));
-            }
-            return Err(NaveMixError::Validation("FX return index out of range.".into()));
+            self.send_osc(&format!("{pref}/mix/fader"), &[OscArg::Float(db_to_x32_fader(clamped))], false)?;
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).returns[track_index].volume_db = clamped;
+            return Ok(json!({ "volume_db": clamped }));
         }
-        let pref = self.ch_prefix(track_index)?;
         let arg = match self.kind {
             OscConsoleKind::Wing => OscArg::Float(clamped as f32),
             _ => OscArg::Float(db_to_x32_fader(clamped)),
@@ -491,29 +527,27 @@ impl SessionBackend for X32OscBackend {
         Ok(json!({ "volume_db": clamped }))
     }
 
-    fn set_pan(&self, track_index: usize, pan: f64, _is_return: bool) -> Result<Value> {
-        let pref = self.ch_prefix(track_index)?;
+    fn set_pan(&self, track_index: usize, pan: f64, is_return: bool) -> Result<Value> {
+        let pref = self.strip_prefix(track_index, is_return)?;
         let clamped = round_n(pan.clamp(-1.0, 1.0), 3);
         let arg = match self.kind {
             OscConsoleKind::Wing => OscArg::Float((clamped * 100.0) as f32),
             _ => OscArg::Float(((clamped + 1.0) * 0.5).clamp(0.0, 1.0) as f32),
         };
         self.send_osc(&self.pan_path(&pref), &[arg], false)?;
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).tracks[track_index].pan = clamped;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let target = if is_return { &mut state.returns[track_index].pan } else { &mut state.tracks[track_index].pan };
+        *target = clamped;
         Ok(json!({ "pan": clamped }))
     }
 
     fn set_mute(&self, track_index: usize, on: bool, is_return: bool) -> Result<Value> {
+        let pref = self.strip_prefix(track_index, is_return)?;
         if is_return {
-            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(r) = guard.returns.get_mut(track_index) {
-                r.mute = on;
-                let addr = format!("/fxrtn/{:02}/mix/on", track_index + 1);
-                let _ = self.send_osc(&addr, &[OscArg::Int(if on { 0 } else { 1 })], false);
-                return Ok(json!({ "mute": on }));
-            }
+            self.send_osc(&format!("{pref}/mix/on"), &[OscArg::Int(if on { 0 } else { 1 })], false)?;
+            self.state.lock().unwrap_or_else(|e| e.into_inner()).returns[track_index].mute = on;
+            return Ok(json!({ "mute": on }));
         }
-        let pref = self.ch_prefix(track_index)?;
         match self.kind {
             OscConsoleKind::Wing => {
                 self.send_osc(&format!("{pref}/mute"), &[OscArg::Int(if on { 1 } else { 0 })], false)?;
@@ -527,19 +561,28 @@ impl SessionBackend for X32OscBackend {
         Ok(json!({ "mute": on }))
     }
 
-    fn set_solo(&self, track_index: usize, on: bool, _is_return: bool) -> Result<Value> {
+    fn set_solo(&self, track_index: usize, on: bool, is_return: bool) -> Result<Value> {
+        if is_return {
+            return Err(NaveMixError::Validation("This control is unavailable on FX returns.".into()));
+        }
         let _ = self.ch_prefix(track_index)?;
         let addr = match self.kind {
             OscConsoleKind::Wing => format!("/$ctl/solo/ch/{}", track_index + 1),
             _ => format!("/-stat/solosw/{:02}", track_index + 1),
         };
-        let _ = self.send_osc(&addr, &[OscArg::Int(if on { 1 } else { 0 })], false);
+        self.send_osc(&addr, &[OscArg::Int(if on { 1 } else { 0 })], false)?;
         self.state.lock().unwrap_or_else(|e| e.into_inner()).tracks[track_index].solo = on;
         Ok(json!({ "solo": on }))
     }
 
-    fn set_send(&self, track_index: usize, return_index: usize, db: f64, _is_return: bool) -> Result<Value> {
+    fn set_send(&self, track_index: usize, return_index: usize, db: f64, is_return: bool) -> Result<Value> {
+        if is_return {
+            return Err(NaveMixError::Validation("This control is unavailable on FX returns.".into()));
+        }
         let pref = self.ch_prefix(track_index)?;
+        if self.kind == OscConsoleKind::X32 && return_index >= 16 {
+            return Err(NaveMixError::Validation("X32 mix bus must be 1–16.".into()));
+        }
         let bus = return_index + 1;
         let clamped = round_n(db.clamp(-70.0, 10.0), 2);
         match self.kind {
@@ -568,19 +611,21 @@ impl SessionBackend for X32OscBackend {
     fn set_input(&self, track_index: usize, input_type: &str, channel: &str) -> Result<Value> {
         let pref = self.ch_prefix(track_index)?;
         let src: i32 = channel.parse().unwrap_or(0);
-        let _ = self.send_osc(&format!("{pref}/config/source"), &[OscArg::Int(src)], false);
+        self.send_osc(&format!("{pref}/config/source"), &[OscArg::Int(src)], false)?;
         Ok(json!({ "input": { "type": input_type, "channel": channel } }))
     }
 
-    fn set_output(&self, track_index: usize, output_type: &str, channel: &str, _is_return: bool) -> Result<Value> {
-        let pref = self.ch_prefix(track_index)?;
+    fn set_output(&self, track_index: usize, output_type: &str, channel: &str, is_return: bool) -> Result<Value> {
+        let pref = self.strip_prefix(track_index, is_return)?;
         let to_lr = if output_type == "Master" { 1 } else { 0 };
         let addr = match self.kind {
             OscConsoleKind::Wing => format!("{pref}/main/1/on"),
             _ => format!("{pref}/mix/st"),
         };
-        let _ = self.send_osc(&addr, &[OscArg::Int(to_lr)], false);
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).tracks[track_index].output = RoutingSide {
+        self.send_osc(&addr, &[OscArg::Int(to_lr)], false)?;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let target = if is_return { &mut state.returns[track_index].output } else { &mut state.tracks[track_index].output };
+        *target = RoutingSide {
             route_type: output_type.to_string(),
             channel: channel.to_string(),
         };
@@ -615,23 +660,38 @@ impl SessionBackend for X32OscBackend {
         freq_hz: Option<f64>,
         gain_db: Option<f64>,
         q: Option<f64>,
-        _is_return: bool,
+        is_return: bool,
     ) -> Result<Value> {
-        let pref = self.ch_prefix(track_index)?;
+        let pref = self.strip_prefix(track_index, is_return)?;
+        if self.kind == OscConsoleKind::X32 {
+            let mut eq = {
+                let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if is_return { state.returns[track_index].eq.clone() } else { state.tracks[track_index].eq.clone() }
+            }.unwrap_or_else(default_flat_eq);
+            let update = EqBandUpdate { band, on, filter_type, freq_hz, gain_db, q };
+            self.apply_x32_eq(&pref, &mut eq, update)?;
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let target = if is_return { &mut state.returns[track_index].eq } else { &mut state.tracks[track_index].eq };
+            *target = Some(eq);
+            return Ok(json!({ "band": band, "gain_db": gain_db }));
+        }
+        if is_return {
+            return Err(NaveMixError::Validation("FX return EQ unavailable on this desk.".into()));
+        }
         if band == 1 && matches!(filter_type, Some(EqFilterType::LowCut | EqFilterType::LowCut48)) && let Some(hz) = freq_hz {
-            let _ = self.send_osc(&format!("{pref}/preamp/hpon"), &[OscArg::Int(if on != Some(false) { 1 } else { 0 })], false);
+            self.send_osc(&format!("{pref}/preamp/hpon"), &[OscArg::Int(if on != Some(false) { 1 } else { 0 })], false)?;
             let norm = ((hz - 20.0) / 380.0).clamp(0.0, 1.0) as f32;
-            let _ = self.send_osc(&format!("{pref}/preamp/hpf"), &[OscArg::Float(norm)], false);
+            self.send_osc(&format!("{pref}/preamp/hpf"), &[OscArg::Float(norm)], false)?;
         } else {
             let b = band.clamp(1, 4);
-            let _ = self.send_osc(&format!("{pref}/eq/on"), &[OscArg::Int(1)], false);
+            self.send_osc(&format!("{pref}/eq/on"), &[OscArg::Int(1)], false)?;
             if let Some(g) = gain_db {
                 let norm = ((g + 15.0) / 30.0).clamp(0.0, 1.0) as f32;
-                let _ = self.send_osc(&format!("{pref}/eq/{b}/g"), &[OscArg::Float(norm)], false);
+                self.send_osc(&format!("{pref}/eq/{b}/g"), &[OscArg::Float(norm)], false)?;
             }
             if let Some(hz) = freq_hz {
                 let norm = ((hz.clamp(20.0, 20000.0) / 20.0).ln() / (1000.0_f64).ln()).clamp(0.0, 1.0) as f32;
-                let _ = self.send_osc(&format!("{pref}/eq/{b}/f"), &[OscArg::Float(norm)], false);
+                self.send_osc(&format!("{pref}/eq/{b}/f"), &[OscArg::Float(norm)], false)?;
             }
         }
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -644,12 +704,24 @@ impl SessionBackend for X32OscBackend {
         Ok(json!({ "band": band, "gain_db": gain_db }))
     }
 
-    fn reset_eq(&self, track_index: usize, _is_return: bool) -> Result<Value> {
-        let pref = self.ch_prefix(track_index)?;
-        for b in 1..=4 {
-            let _ = self.send_osc(&format!("{pref}/eq/{b}/g"), &[OscArg::Float(0.5)], false);
+    fn reset_eq(&self, track_index: usize, is_return: bool) -> Result<Value> {
+        let pref = self.strip_prefix(track_index, is_return)?;
+        let mut flat = default_flat_eq();
+        if self.kind == OscConsoleKind::X32 {
+            flat.bands.truncate(4);
+            if !is_return {
+                self.send_osc(&format!("{pref}/preamp/hpon"), &[OscArg::Int(0)], false)?;
+            }
         }
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).tracks[track_index].eq = Some(default_flat_eq());
+        for b in 1..=4 {
+            self.send_osc(&format!("{pref}/eq/{b}/g"), &[OscArg::Float(0.5)], false)?;
+            if self.kind == OscConsoleKind::X32 {
+                self.send_osc(&format!("{pref}/eq/{b}/type"), &[OscArg::Int(2)], false)?;
+            }
+        }
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let target = if is_return { &mut state.returns[track_index].eq } else { &mut state.tracks[track_index].eq };
+        *target = Some(flat);
         Ok(json!({ "reset": true }))
     }
 
@@ -699,7 +771,7 @@ impl SessionBackend for X32OscBackend {
     }
 
     fn fire_scene(&self, scene_index: usize) -> Result<Value> {
-        let _ = self.send_osc("/-action/goscene", &[OscArg::Int(scene_index as i32)], false);
+        self.send_osc("/-action/goscene", &[OscArg::Int(scene_index as i32)], false)?;
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         guard.active_scene = Some(scene_index);
         for sc in &mut guard.scenes {

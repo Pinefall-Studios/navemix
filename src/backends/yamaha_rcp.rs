@@ -1,15 +1,14 @@
 //! Official Yamaha Remote Control Protocol (RCP) TCP driver (port 49280) for Yamaha TF, QL, CL, DM3, DM7, and Rivage consoles.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::backends::SessionBackend;
-use crate::eq::{EqBandUpdate, default_flat_eq, merge_eq};
+use super::{SessionBackend, check_return, input_only};
 use crate::error::{NaveMixError, Result};
 use crate::models::{
     EqFilterType, FolderKey, LiveMetersFrame, MasterState, MeterReading, MonitorMode, ReturnState,
@@ -54,7 +53,7 @@ impl YamahaRcpBackend {
             ReturnState {
                 index: 0,
                 letter: "A".into(),
-                name: "Mix 1 (Reverb)".into(),
+                name: "Mix 1".into(),
                 color: "indigo".into(),
                 volume_db: -6.0,
                 pan: 0.0,
@@ -62,13 +61,13 @@ impl YamahaRcpBackend {
                 solo: false,
                 output: RoutingSide { route_type: "Master".into(), channel: String::new() },
                 devices: Vec::new(),
-                eq: Some(default_flat_eq()),
+                eq: None,
                 meter: MeterReading::default(),
             },
             ReturnState {
                 index: 1,
                 letter: "B".into(),
-                name: "Mix 2 (Delay)".into(),
+                name: "Mix 2".into(),
                 color: "sky".into(),
                 volume_db: -10.0,
                 pan: 0.0,
@@ -76,7 +75,7 @@ impl YamahaRcpBackend {
                 solo: false,
                 output: RoutingSide { route_type: "Master".into(), channel: String::new() },
                 devices: Vec::new(),
-                eq: Some(default_flat_eq()),
+                eq: None,
                 meter: MeterReading::default(),
             },
         ];
@@ -98,11 +97,11 @@ impl YamahaRcpBackend {
                 input: RoutingSide { route_type: "Ext. In".into(), channel: (i + 1).to_string() },
                 output: RoutingSide { route_type: "Master".into(), channel: String::new() },
                 sends: vec![
-                    SendLevel { return_index: 0, return_name: "Mix 1 (Reverb)".into(), level_db: -70.0 },
-                    SendLevel { return_index: 1, return_name: "Mix 2 (Delay)".into(), level_db: -70.0 },
+                    SendLevel { return_index: 0, return_name: "Mix 1".into(), level_db: -70.0 },
+                    SendLevel { return_index: 1, return_name: "Mix 2".into(), level_db: -70.0 },
                 ],
                 devices: Vec::new(),
-                eq: Some(default_flat_eq()),
+                eq: None,
                 clips: Vec::new(),
                 meter: MeterReading::default(),
                 keeps_key: false,
@@ -157,10 +156,38 @@ impl YamahaRcpBackend {
         stream.set_write_timeout(Some(self.timeout))?;
         stream.write_all(line.as_bytes())?;
         stream.flush()?;
-        let mut reader = BufReader::new(stream);
+        // Notifications can arrive before the reply. Match the operation and
+        // address (including both channel coordinates), never just the prefix.
+        let mut reader = BufReader::new(stream.take(16 * 1024));
         let mut reply = String::new();
-        let _ = reader.read_line(&mut reply);
-        Ok(reply.trim().to_string())
+        let deadline = Instant::now() + self.timeout;
+        while Instant::now() < deadline {
+            reply.clear();
+            if reader.read_line(&mut reply).is_err() || !reply.ends_with('\n') {
+                break;
+            }
+            let mut fields = reply.split_ascii_whitespace();
+            match fields.next() {
+                Some("NOTIFY") => continue,
+                Some("ERROR") => return Err(NaveMixError::Backend(format!("Yamaha rejected the command: {}", reply.trim()))),
+                Some("OK" | "OKm" | "OKM") => {
+                    let count = if line.starts_with("set ") { 4 } else { 2 };
+                    if !fields.by_ref().take(count).eq(line.split_ascii_whitespace().take(count)) {
+                        continue;
+                    }
+                    let Some(value) = fields.next() else { continue };
+                    if line.starts_with("devstatus ") && !value.trim_matches('"').eq_ignore_ascii_case("normal") {
+                        break;
+                    }
+                    if line.starts_with("ssrecall_ex ") && Some(value) != line.split_ascii_whitespace().nth(2) {
+                        continue;
+                    }
+                    return Ok(reply.trim().to_owned());
+                }
+                _ => break,
+            }
+        }
+        Err(NaveMixError::BackendUnavailable("No matching Yamaha RCP reply. Check the desk before retrying.".into()))
     }
 
     fn cached_ping(&self) -> (bool, Option<String>) {
@@ -173,8 +200,7 @@ impl YamahaRcpBackend {
             }
         }
         let (ok, info) = match self.send_rcp("devstatus runmode\n") {
-            Ok(resp) if !resp.is_empty() => (true, Some(resp)),
-            Ok(_) => (true, Some("Yamaha RCP connected".into())),
+            Ok(resp) => (true, Some(resp)),
             Err(_) => (false, None),
         };
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -187,7 +213,7 @@ impl YamahaRcpBackend {
         if idx >= len {
             return Err(NaveMixError::Validation(format!(
                 "Yamaha channel {} out of range (1..{len}).",
-                idx + 1
+                idx.saturating_add(1)
             )));
         }
         Ok(())
@@ -229,7 +255,7 @@ impl SessionBackend for YamahaRcpBackend {
             scenes: guard.scenes.clone(),
             locators: Vec::new(),
             available_inputs: (1..=n).map(|i| i.to_string()).collect(),
-            available_outputs: vec!["Stereo L/R".into(), "Mix 1/2 (IEM)".into(), "Mix 3/4 (IEM)".into(), "Matrix 1/2 (Stream)".into()],
+            available_outputs: Vec::new(),
             stock_devices: {
                 let mut m = BTreeMap::new();
                 if let Some(hw) = info {
@@ -255,9 +281,10 @@ impl SessionBackend for YamahaRcpBackend {
         Err(NaveMixError::Backend("Yamaha Mix/FX buses are configured on the console.".into()))
     }
 
-    fn rename_track(&self, track_index: usize, new_name: &str, _is_return: bool) -> Result<Value> {
+    fn rename_track(&self, track_index: usize, new_name: &str, is_return: bool) -> Result<Value> {
+        input_only(is_return)?;
         self.ensure_channel(track_index)?;
-        let clean: String = new_name.replace('"', "'").chars().take(12).collect();
+        let clean: String = new_name.replace('"', "'").chars().filter(|c| !c.is_control()).take(8).collect();
         let cmd = format_rcp_command("MIXER:Current/InCh/Label/Name", track_index, 0, &format!("\"{clean}\""));
         self.send_rcp(&cmd)?;
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -272,7 +299,8 @@ impl SessionBackend for YamahaRcpBackend {
         Err(NaveMixError::Backend("Cannot delete a Yamaha hardware channel; mute it instead.".into()))
     }
 
-    fn set_track_color(&self, track_index: usize, color_name: &str, _is_return: bool) -> Result<Value> {
+    fn set_track_color(&self, track_index: usize, color_name: &str, is_return: bool) -> Result<Value> {
+        input_only(is_return)?;
         self.ensure_channel(track_index)?;
         let ycolor = match color_name {
             "coral" | "crimson" => "Red",
@@ -284,7 +312,7 @@ impl SessionBackend for YamahaRcpBackend {
             _ => "White",
         };
         let cmd = format_rcp_command("MIXER:Current/InCh/Label/Color", track_index, 0, &format!("\"{ycolor}\""));
-        let _ = self.send_rcp(&cmd);
+        self.send_rcp(&cmd)?;
         self.state.lock().unwrap_or_else(|e| e.into_inner()).tracks[track_index].color = color_name.to_string();
         Ok(json!({ "index": track_index, "color": color_name }))
     }
@@ -293,6 +321,7 @@ impl SessionBackend for YamahaRcpBackend {
         let clamped = round_n(db.clamp(-70.0, 10.0), 2);
         let rcp_val = db_to_yamaha_rcp(clamped);
         if is_return {
+            check_return(track_index)?;
             let cmd = format_rcp_command("MIXER:Current/Mix/Fader/Level", track_index, 0, &rcp_val.to_string());
             self.send_rcp(&cmd)?;
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -308,13 +337,14 @@ impl SessionBackend for YamahaRcpBackend {
         Ok(json!({ "volume_db": clamped }))
     }
 
-    fn set_pan(&self, track_index: usize, pan: f64, _is_return: bool) -> Result<Value> {
-        self.ensure_channel(track_index)?;
+    fn set_pan(&self, track_index: usize, pan: f64, is_return: bool) -> Result<Value> {
+        if is_return { check_return(track_index)?; } else { self.ensure_channel(track_index)?; }
         let clamped = round_n(pan.clamp(-1.0, 1.0), 3);
         let ypan = (clamped * 63.0).round() as i32;
-        let cmd = format_rcp_command("MIXER:Current/InCh/ToSt/Pan", track_index, 0, &ypan.to_string());
-        self.send_rcp(&cmd)?;
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).tracks[track_index].pan = clamped;
+        let path = if is_return { "MIXER:Current/Mix/ToSt/Pan" } else { "MIXER:Current/InCh/ToSt/Pan" };
+        self.send_rcp(&format_rcp_command(path, track_index, 0, &ypan.to_string()))?;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if is_return { state.returns[track_index].pan = clamped; } else { state.tracks[track_index].pan = clamped; }
         Ok(json!({ "pan": clamped }))
     }
 
@@ -322,6 +352,7 @@ impl SessionBackend for YamahaRcpBackend {
         // Yamaha Fader/On: 1 = active (unmuted), 0 = muted
         let y_on = if on { "0" } else { "1" };
         if is_return {
+            check_return(track_index)?;
             let cmd = format_rcp_command("MIXER:Current/Mix/Fader/On", track_index, 0, y_on);
             self.send_rcp(&cmd)?;
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -337,15 +368,18 @@ impl SessionBackend for YamahaRcpBackend {
         Ok(json!({ "mute": on }))
     }
 
-    fn set_solo(&self, track_index: usize, on: bool, _is_return: bool) -> Result<Value> {
+    fn set_solo(&self, track_index: usize, on: bool, is_return: bool) -> Result<Value> {
+        input_only(is_return)?;
         self.ensure_channel(track_index)?;
         let cmd = format_rcp_command("MIXER:Current/InCh/Cue", track_index, 0, if on { "1" } else { "0" });
-        let _ = self.send_rcp(&cmd);
+        self.send_rcp(&cmd)?;
         self.state.lock().unwrap_or_else(|e| e.into_inner()).tracks[track_index].solo = on;
         Ok(json!({ "solo": on }))
     }
 
-    fn set_send(&self, track_index: usize, return_index: usize, db: f64, _is_return: bool) -> Result<Value> {
+    fn set_send(&self, track_index: usize, return_index: usize, db: f64, is_return: bool) -> Result<Value> {
+        check_return(return_index)?;
+        input_only(is_return)?;
         self.ensure_channel(track_index)?;
         let clamped = round_n(db.clamp(-70.0, 10.0), 2);
         let cmd = format_rcp_command(
@@ -369,16 +403,8 @@ impl SessionBackend for YamahaRcpBackend {
         Ok(json!({ "input": { "type": input_type, "channel": channel } }))
     }
 
-    fn set_output(&self, track_index: usize, output_type: &str, channel: &str, _is_return: bool) -> Result<Value> {
-        self.ensure_channel(track_index)?;
-        let to_st = if output_type == "Master" { "1" } else { "0" };
-        let cmd = format_rcp_command("MIXER:Current/InCh/ToSt/On", track_index, 0, to_st);
-        self.send_rcp(&cmd)?;
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).tracks[track_index].output = RoutingSide {
-            route_type: output_type.to_string(),
-            channel: channel.to_string(),
-        };
-        Ok(json!({ "output": { "type": output_type, "channel": channel } }))
+    fn set_output(&self, _: usize, _: &str, _: &str, _: bool) -> Result<Value> {
+        Err(NaveMixError::Backend("Set main and monitor routing on the desk.".into()))
     }
 
     fn list_presets(&self, _device_name: &str) -> Result<Vec<String>> { Ok(Vec::new()) }
@@ -392,82 +418,12 @@ impl SessionBackend for YamahaRcpBackend {
         Err(NaveMixError::Backend("Effect racks are managed directly on the Yamaha desk.".into()))
     }
 
-    fn set_eq_band(
-        &self,
-        track_index: usize,
-        band: u8,
-        on: Option<bool>,
-        filter_type: Option<EqFilterType>,
-        freq_hz: Option<f64>,
-        gain_db: Option<f64>,
-        q: Option<f64>,
-        _is_return: bool,
-    ) -> Result<Value> {
-        self.ensure_channel(track_index)?;
-        if band == 1 && matches!(filter_type, Some(EqFilterType::LowCut | EqFilterType::LowCut48)) {
-            let _ = self.send_rcp(&format_rcp_command(
-                "MIXER:Current/InCh/HPF/On",
-                track_index,
-                0,
-                if on != Some(false) { "1" } else { "0" },
-            ));
-            if let Some(hz) = freq_hz {
-                let _ = self.send_rcp(&format_rcp_command(
-                    "MIXER:Current/InCh/HPF/Freq",
-                    track_index,
-                    0,
-                    &(hz.clamp(20.0, 600.0).round() as i32).to_string(),
-                ));
-            }
-        } else {
-            let bname = match band.clamp(1, 4) {
-                1 => "Low",
-                2 => "LowMid",
-                3 => "HighMid",
-                _ => "High",
-            };
-            let _ = self.send_rcp(&format_rcp_command("MIXER:Current/InCh/EQ/On", track_index, 0, "1"));
-            if let Some(g) = gain_db {
-                let v = (g.clamp(-18.0, 18.0) * 100.0).round() as i32;
-                let _ = self.send_rcp(&format_rcp_command(
-                    &format!("MIXER:Current/InCh/EQ/{bname}Gain"),
-                    track_index,
-                    0,
-                    &v.to_string(),
-                ));
-            }
-            if let Some(hz) = freq_hz {
-                let v = (hz.clamp(20.0, 20000.0) * 100.0).round() as i32;
-                let _ = self.send_rcp(&format_rcp_command(
-                    &format!("MIXER:Current/InCh/EQ/{bname}Freq"),
-                    track_index,
-                    0,
-                    &v.to_string(),
-                ));
-            }
-        }
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let tr = &mut guard.tracks[track_index];
-        tr.eq = Some(merge_eq(
-            tr.eq.as_ref(),
-            &[EqBandUpdate { band, on, filter_type, freq_hz, gain_db, q }],
-            false,
-        ));
-        Ok(json!({ "band": band, "gain_db": gain_db }))
+    fn set_eq_band(&self, _: usize, _: u8, _: Option<bool>, _: Option<EqFilterType>, _: Option<f64>, _: Option<f64>, _: Option<f64>, _: bool) -> Result<Value> {
+        Err(NaveMixError::Backend("Adjust EQ on the Yamaha desk.".into()))
     }
 
-    fn reset_eq(&self, track_index: usize, _is_return: bool) -> Result<Value> {
-        self.ensure_channel(track_index)?;
-        for bname in ["Low", "LowMid", "HighMid", "High"] {
-            let _ = self.send_rcp(&format_rcp_command(
-                &format!("MIXER:Current/InCh/EQ/{bname}Gain"),
-                track_index,
-                0,
-                "0",
-            ));
-        }
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).tracks[track_index].eq = Some(default_flat_eq());
-        Ok(json!({ "reset": true }))
+    fn reset_eq(&self, _: usize, _: bool) -> Result<Value> {
+        Err(NaveMixError::Backend("Reset EQ on the Yamaha desk.".into()))
     }
 
     fn set_tempo(&self, _bpm: f64) -> Result<Value> { Err(NaveMixError::Backend("Yamaha console does not host playback tempo.".into())) }
@@ -502,8 +458,11 @@ impl SessionBackend for YamahaRcpBackend {
     fn delete_scene(&self, _idx: usize) -> Result<Value> { Err(NaveMixError::Backend("Scenes are managed on the Yamaha desk.".into())) }
 
     fn fire_scene(&self, scene_index: usize) -> Result<Value> {
-        let cmd = format!("ssrecall_ex scene_{:02}\n", scene_index + 1);
-        let _ = self.send_rcp(&cmd);
+        if scene_index >= self.state.lock().unwrap_or_else(|e| e.into_inner()).scenes.len() {
+            return Err(NaveMixError::Validation("Scene index out of range.".into()));
+        }
+        let cmd = format!("ssrecall_ex MIXER:Lib/Scene {}\n", scene_index + 1);
+        self.send_rcp(&cmd)?;
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         guard.active_scene = Some(scene_index);
         for sc in &mut guard.scenes {

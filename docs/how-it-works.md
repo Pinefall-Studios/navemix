@@ -32,6 +32,32 @@ For example, an X32 on the network can receive a fader command while its USB int
 | Ableton Live | A Live set accessed through [NaveMixLink](../README.md#ableton-live-12). Live handles playback and audio processing. |
 | Hardware desk | A local view maintained by the selected [adapter](../README.md#console-connections). Device support varies. Changes at the desk may be missing from NaveMix, and these adapters do not stream the desk’s own meters. Verify changes on the console. |
 
+On connection and reconnection, the X32/M32 adapter requests each input’s name, fader, pan and mute state. Missing replies leave previous values or defaults in place. Later edits on the physical desk do not stream back continuously. Once NaveMix detects a lost connection, it rejects new desk commands. It never replays missed fader moves. UDP delivery is unconfirmed, so check the desk after reconnecting.
+
+X32 channel EQ has four bands. The **Less Harsh** and **More Clarity** presets both use band 4, so one replaces the other. **Cut Rumble** uses the input high-pass filter. The adapter uses the [X32 OSC protocol reference](https://www.z80ne.com/behringer/docs/X32-OSC%20v.4.0.pdf) for fader and EQ scaling.
+
+### Live EQ demo
+
+Open **Live EQ demo** on the Practice Rig. The player synthesizes *First Light*, a 32-second instrumental with keys, bass and drums. It plays through this device’s audio output and leaves the mixer, microphone and saved settings alone.
+
+After two seconds of listening, the local analyser uses the incoming spectrum to adjust three bell filters at 80 Hz, 280 Hz and 3.2 kHz. Each can cut up to 6 dB. A separate gain stage can reduce the full mix by up to 4 dB. The detector measures before processing, and the blue spectrum shows the result. **Original** bypasses the filters and trim while playback continues. The volume slider affects listening level after the output meter.
+
+This is a local signal-processing demonstration with thresholds tuned for the test track. It does not use a language model, apply changes to a hardware console or listen to the room.
+
+### Yamaha QL, Allen & Heath SQ and Soundcraft Ui
+
+In **Settings → Sound Console**, select the profile, enter the desk’s IP and channel count, then choose **Connect & Save**. The connection check uses a read-only request or waits for mixer state. Check one unused channel on the desk before working with a live mix.
+
+| Profile tested in simulation | Connection check | Controls and limits |
+| --- | --- | --- |
+| Yamaha QL, 32 inputs | TCP 49280, normal RCP run mode | Fader, mute, pan and sends to Mix 1 and 2. The two return strips control those mix buses. Check their assignments before moving them. Scene recall uses CL/QL numbering starting at 1. |
+| Allen & Heath SQ, 48 inputs | TCP 51325, input 1 level query | Set **Utility → General → MIDI** to **MIDI channel 1** and **Linear Taper**. The probe cannot determine the taper. Fader, mute, pan, FX 1 and 2 sends and returns, and scene recall use MIDI. Use PAFL on the desk. |
+| Soundcraft Ui24R, 24 inputs | WebSocket on port 80, then Ui state | Fader, mute, pan, FX 1 and 2, four bell bands and snapshot recall. Disabling a band sets its gain to 0 dB. Snapshot names must exist in the **Default** show. |
+
+Set main and monitor routing on the desk for all three profiles. Adjust Yamaha and SQ EQ there too. NaveMix keeps local settings. A successful connection does not import a complete mix or stream desk meters. Yamaha reports rejected commands. SQ and Ui writes confirm transmission only. After an outage, check the desk before resuming. An unanswered Yamaha command may have reached it.
+
+The [simulation suite](../tests/console_simulation.py) runs the NaveMix server against local test desks. It checks messages, invalid targets, failed connection attempts and recovery. It cannot verify physical fader motion, scene contents, audio or other firmware versions. Protocol references include the [CL/QL parameter tables](https://github.com/bitfocus/companion-module-yamaha-rcp/tree/master/schemas), [SQ MIDI protocol](https://www.allen-heath.com/content/uploads/2023/11/SQ-MIDI-Protocol-Issue5.pdf) and [Soundcraft Ui connection library](https://github.com/fmalcher/soundcraft-ui).
+
 ### What the meters mean
 
 The [local audio engine](../src/audio_input.rs) measures peak level, average signal energy (RMS), clipping, five frequency bands and possible ringing. A [browser mic](../web/src/audioBrowser.ts) analyzes audio in the tab and sends readings to the server. The browser sends measurements only, so the microphone does not play through the room speakers.

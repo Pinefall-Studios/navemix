@@ -136,6 +136,12 @@ pub fn build_session_notes(
     lines.push(format!("Active Song Mix: {}", mixes.current_song().as_deref().unwrap_or("Shared across songs")));
     if snapshot.backend == "simulated" {
         lines.push("Practice Rig. Channel meters are simulated. Separate live input readings, if present, are labeled below.".into());
+    } else if snapshot.backend == "soundcraft_ui" {
+        lines.push("Soundcraft Ui uses four bell EQ bands (1–4) and sends to FX 1 and 2. Use the desk for other filters and routing. Settings are local estimates, not live desk readings. Verify changes at the desk.".into());
+    } else if snapshot.backend == "yamaha_rcp" || snapshot.backend.starts_with("ah_") {
+        lines.push("Use fader, pan, mute and the two named sends. Adjust EQ, routing and solo on the desk. No live desk metering or continuous readback. Treat settings as local estimates and ask the operator to verify.".into());
+    } else if snapshot.backend == "x32" {
+        lines.push("X32 channel EQ supports only bands 1–4. Use low cut, low shelf, bell, high shelf or high cut. Input band 1 low cut controls the 20–400 Hz preamp filter. Desk meters and EQ settings are not read back. Do not assume the desk EQ is flat.".into());
     }
 
     lines.push(format!(

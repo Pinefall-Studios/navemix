@@ -17,7 +17,7 @@ interface Props {
   onSelect: () => void;
   onVolume: (db: number, preview: boolean) => Promise<void>;
   onMute: (on: boolean) => void;
-  onSolo: (on: boolean) => void;
+  onSolo?: (on: boolean) => void;
 }
 
 const ticks = [6, 0, -5, -10, -20, -30, -40, -70];
@@ -99,7 +99,7 @@ export function ChannelStrip({
       <span className={`strip-pill ${tone}`} title={issue?.message ?? status}>{status}</span>
       <div className="strip-buttons">
         <button className="ms-btn" aria-pressed={strip.mute} aria-label={`Mute ${label}`} onClick={() => onMute(!strip.mute)}>Mute</button>
-        <button className="ms-btn" aria-pressed={strip.solo} aria-label={`Solo ${label}`} onClick={() => onSolo(!strip.solo)}>Solo</button>
+        <button className="ms-btn" disabled={!onSolo} title={onSolo ? undefined : "Use solo on the desk"} aria-pressed={strip.solo} aria-label={`Solo ${label}`} onClick={() => onSolo?.(!strip.solo)}>Solo</button>
       </div>
 
       <div className="fader-zone">

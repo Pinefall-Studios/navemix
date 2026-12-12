@@ -195,7 +195,7 @@ export function MixerView({
                 onSelect={() => setSelected(selected === key ? null : key)}
                 onVolume={(db, preview) => onCmd("set_volume", { ...addr, db, preview })}
                 onMute={(on) => onCmd("set_mute", { ...addr, on })}
-                onSolo={(on) => onCmd("set_solo", { ...addr, on })}
+                onSolo={state.live.backend.startsWith("ah_") || (isReturn && state.live.backend === "yamaha_rcp") ? undefined : (on) => onCmd("set_solo", { ...addr, on })}
               />
             );
           })}

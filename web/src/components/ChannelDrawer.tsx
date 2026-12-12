@@ -34,6 +34,8 @@ export function ChannelDrawer({
 }: Props) {
   const track = !isReturn ? (strip as TrackState) : null;
   const idx = strip.index;
+  const deskEq = state.live.backend === "yamaha_rcp" || state.live.backend.startsWith("ah_");
+  const deskRouting = deskEq || state.live.backend === "soundcraft_ui";
   const configuredSources = state.audio_inputs?.sources ?? [];
   const patchedSource = track
     ? configuredSources.find((s) => s.route_to_track?.toLowerCase() === track.name.toLowerCase())
@@ -75,7 +77,9 @@ export function ChannelDrawer({
 
           {track && (
             <>
-              <div className="field-row">
+              {deskRouting ? (
+                <p>Set main and monitor routing on the desk.</p>
+              ) : <div className="field-row">
                 <span>Send to</span>
                 <div className="segmented">
                   <button
@@ -93,9 +97,9 @@ export function ChannelDrawer({
                     In-Ears
                   </button>
                 </div>
-              </div>
+              </div>}
 
-              {track.output.type === "Ext. Out" && (
+              {!deskRouting && track.output.type === "Ext. Out" && (
                 <div className="field-row">
                   <span>In-Ear Output</span>
                   <select
@@ -280,18 +284,23 @@ export function ChannelDrawer({
         {/* Column 2: One-Tap Tone Fixes + Interactive EQ Curve */}
         <div className="drawer-section">
           <h4>Tone &amp; Clarity</h4>
-          <EqCurveEditor
-            eq={strip.eq}
-            onUpdateBand={updateBand}
-            onFlatten={() => onCmd("reset_eq", { track_index: idx, is_return: isReturn })}
-          />
+          {deskEq ? (
+            <p>Adjust EQ on the console. NaveMix can control levels, pan, mutes and sends.</p>
+          ) : (
+            <EqCurveEditor
+              eq={strip.eq}
+              backend={state.live.backend}
+              onUpdateBand={updateBand}
+              onFlatten={() => onCmd("reset_eq", { track_index: idx, is_return: isReturn })}
+            />
+          )}
         </div>
 
         {/* Column 3: Room Reverb, Delay & Effects */}
         <div className="drawer-section">
           {track && track.sends.length > 0 && (
             <>
-              <h4>Room Reverb &amp; Delay</h4>
+              <h4>{state.live.backend === "yamaha_rcp" ? "Mix Sends" : "Room Reverb & Delay"}</h4>
               {track.sends.map((s) => {
                 const spct = Math.round(dbToPercent(s.level_db));
                 return (

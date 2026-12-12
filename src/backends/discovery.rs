@@ -91,7 +91,7 @@ pub fn console_catalog() -> Vec<Value> {
             "id": "yamaha_rcp",
             "brand": "Yamaha",
             "label": "Yamaha TF / QL / CL / DM3 / DM7",
-            "subtitle": "Official Yamaha Remote Control Protocol — faders, ON/mute, PEQ, mixes & scenes",
+            "subtitle": "RCP faders, mute, pan, Mix 1/2 sends and CL/QL scene recall",
             "protocol": "TCP RCP (:49280)",
             "default_host": "192.168.0.128",
             "default_port": 49280,
@@ -102,7 +102,7 @@ pub fn console_catalog() -> Vec<Value> {
             "id": "ah_sq",
             "brand": "Allen & Heath",
             "label": "Allen & Heath SQ-5 / SQ-6 / SQ-7",
-            "subtitle": "Official TCP MIDI NRPN faders, channel mutes, aux sends & scene recall",
+            "subtitle": "MIDI channel 1, Linear Taper · faders, mute, pan, FX sends and scenes",
             "protocol": "TCP MIDI (:51325)",
             "default_host": "192.168.1.70",
             "default_port": 51325,
@@ -136,7 +136,7 @@ pub fn console_catalog() -> Vec<Value> {
             "brand": "Soundcraft",
             "label": "Soundcraft Ui12 / Ui16 / Ui24R",
             "subtitle": "Network-controlled rack console — faders, mutes, pan, EQ & snapshots",
-            "protocol": "HTTP/TCP (:80)",
+            "protocol": "WebSocket (:80)",
             "default_host": "10.10.1.1",
             "default_port": 80,
             "default_channels": 24,
@@ -223,41 +223,24 @@ pub fn probe_console(backend: &str, host: &str, port: u16) -> ConsoleProbeResult
                 },
             }
         }
-        "yamaha_rcp" => {
-            let res = resolve_socket(host, port)
-                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "Invalid host"))
-                .and_then(|addr| {
-                    let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(800))?;
-                    s.set_read_timeout(Some(Duration::from_millis(800)))?;
-                    s.write_all(b"devstatus runmode\n")?;
-                    let mut r = BufReader::new(s.take(4096));
-                    let mut line = String::new();
-                    let _ = r.read_line(&mut line);
-                    Ok(line.trim().to_string())
-                });
-            let elapsed = t0.elapsed().as_millis() as u64;
-            match res {
-                Ok(banner) => ConsoleProbeResult {
-                    reachable: true,
-                    backend: backend.into(),
-                    host: host.into(),
-                    port,
-                    latency_ms: elapsed,
-                    protocol: "Yamaha TCP RCP".into(),
-                    detail: if banner.is_empty() {
-                        format!("TCP RCP port open ({elapsed} ms).")
-                    } else {
-                        format!("Yamaha console replied: {banner}")
-                    },
-                },
-                Err(e) => ConsoleProbeResult {
-                    reachable: false,
-                    backend: backend.into(),
-                    host: host.into(),
-                    port,
-                    latency_ms: elapsed,
-                    protocol: "Yamaha TCP RCP".into(),
-                    detail: format!("Cannot reach Yamaha console at {host}:{port} ({e})."),
+        "yamaha_rcp" | "ah_sq" | "soundcraft_ui" => {
+            let (protocol, hint) = match backend {
+                "yamaha_rcp" => ("Yamaha TCP RCP", "Check the RCP port and mixer run mode."),
+                "ah_sq" => ("SQ TCP MIDI", "Use MIDI channel 1 and Linear Taper on the SQ."),
+                _ => ("Soundcraft Ui WebSocket", "Check the Ui mixer address and web port."),
+            };
+            let driver = crate::app::build_backend_from_config(&crate::storage::ConsoleSettings {
+                backend: backend.into(), host: host.into(), port, channels: 1,
+            });
+            let reachable = driver.ping();
+            ConsoleProbeResult {
+                reachable, backend: backend.into(), host: host.into(), port,
+                latency_ms: t0.elapsed().as_millis() as u64,
+                protocol: protocol.into(),
+                detail: if reachable {
+                    format!("{protocol} replied at {host}:{port}.")
+                } else {
+                    format!("No valid {protocol} reply at {host}:{port}. {hint}")
                 },
             }
         }

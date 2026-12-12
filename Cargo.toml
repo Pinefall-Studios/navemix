@@ -28,6 +28,7 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 tower-http = { version = "0.6", features = ["fs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 uuid = { version = "1.16", features = ["v4"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

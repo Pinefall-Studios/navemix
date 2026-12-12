@@ -3,6 +3,7 @@ import type { EqBand, EqFilterType, EqState } from "../types";
 
 interface Props {
   eq: EqState | null;
+  backend?: string;
   onUpdateBand: (band: number, patch: Partial<EqBand>) => void;
   onFlatten: () => void;
 }
@@ -81,7 +82,9 @@ const FILTER_LABELS: [EqFilterType, string][] = [
   ["high cut 48", "Steep High Cut"],
 ];
 
-export function EqCurveEditor({ eq, onUpdateBand, onFlatten }: Props) {
+export function EqCurveEditor({ eq, backend, onUpdateBand, onFlatten }: Props) {
+  const ui = backend === "soundcraft_ui";
+  const fourBands = ui || backend === "x32";
   const svgRef = useRef<SVGSVGElement>(null);
   const [selectedBand, setSelectedBand] = useState<number>(1);
   const [dragging, setDragging] = useState<number | null>(null);
@@ -116,13 +119,13 @@ export function EqCurveEditor({ eq, onUpdateBand, onFlatten }: Props) {
     <div>
       {/* One-tap volunteer tone fixes */}
       <div className="tone-presets">
-        <button
+        {!ui && <button
           type="button"
           className="tone-chip"
           onClick={() => onUpdateBand(1, { on: true, type: "low cut", freq_hz: 100 })}
         >
           Cut Rumble
-        </button>
+        </button>}
         <button
           type="button"
           className="tone-chip"
@@ -133,14 +136,14 @@ export function EqCurveEditor({ eq, onUpdateBand, onFlatten }: Props) {
         <button
           type="button"
           className="tone-chip"
-          onClick={() => onUpdateBand(5, { on: true, type: "bell", freq_hz: 3000, gain_db: -2.0, q: 1.6 })}
+          onClick={() => onUpdateBand(fourBands ? 4 : 5, { on: true, type: "bell", freq_hz: 3000, gain_db: -2.0, q: 1.6 })}
         >
           Less Harsh
         </button>
         <button
           type="button"
           className="tone-chip"
-          onClick={() => onUpdateBand(6, { on: true, type: "bell", freq_hz: 3800, gain_db: 2.0, q: 1.2 })}
+          onClick={() => onUpdateBand(fourBands ? 4 : 6, { on: true, type: "bell", freq_hz: 3800, gain_db: 2.0, q: 1.2 })}
         >
           More Clarity
         </button>
@@ -252,18 +255,18 @@ export function EqCurveEditor({ eq, onUpdateBand, onFlatten }: Props) {
               />
               Band {activeBand.band} On
             </label>
-            <select
+            {ui ? <span>Bell</span> : <select
               className="select-dark"
               style={{ padding: "3px 7px", fontSize: 12 }}
               value={activeBand.type}
               onChange={(e) => onUpdateBand(activeBand.band, { on: true, type: e.target.value as EqFilterType })}
             >
-              {FILTER_LABELS.map(([val, label]) => (
+              {FILTER_LABELS.filter(([val]) => backend !== "x32" || (val !== "notch" && !val.endsWith("48"))).map(([val, label]) => (
                 <option key={val} value={val}>
                   {label}
                 </option>
               ))}
-            </select>
+            </select>}
             <span className="mono" style={{ color: "var(--ink-secondary)" }}>
               {activeBand.freq_hz >= 1000
                 ? `${(activeBand.freq_hz / 1000).toFixed(1)} kHz`

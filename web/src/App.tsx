@@ -11,6 +11,7 @@ import { ImportDialog } from "./components/ImportDialog";
 import { MixerView } from "./components/MixerView";
 import { RoomView } from "./components/RoomView";
 import { SettingsDialog } from "./components/SettingsDialog";
+import { SoundcheckView } from "./components/SoundcheckView";
 import { SongsView } from "./components/SongsView";
 import type {
   AppStatePayload,
@@ -39,6 +40,14 @@ export function App() {
   const [showCheckpoints, setShowCheckpoints] = useState(false);
   const [showGear, setShowGear] = useState(false);
   const firstLoad = useRef(true);
+  const [soundcheck, setSoundcheck] = useState(location.hash === "#soundcheck");
+  const closeSoundcheck = useCallback(() => {
+    setSoundcheck(false);
+    if (location.hash === "#soundcheck") history.replaceState(null, "", location.pathname + location.search);
+  }, []);
+  useEffect(() => {
+    if (state && state.live.backend !== "simulated") setSoundcheck(false);
+  }, [state?.live.backend]);
   const [showHelp, setShowHelp] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTabId | null>(null);
   const [midiPulse, setMidiPulse] = useState(false);
@@ -163,7 +172,7 @@ export function App() {
     es.onmessage = (ev) => {
       try {
         const frame = JSON.parse(ev.data) as LiveMetersFrame;
-        if (frame.fresh) setMeters(frame);
+        setMeters(frame.fresh ? frame : null);
       } catch {
         // ignore
       }
@@ -297,6 +306,9 @@ export function App() {
     );
   }
 
+  const practice = state.live.backend === "simulated";
+  if (practice && soundcheck) return <SoundcheckView onClose={closeSoundcheck} />;
+
   const pendingCount = state.proposal_order.filter((id) => state.proposals[id]?.status === "pending").length;
   const masterMeter = meters?.master ?? state.live.master.meter ?? ZERO_METER;
 
@@ -379,9 +391,11 @@ export function App() {
                 </button>
               ))}
             </div>
-            <span className="mono" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
+            {practice ? (
+              <button className="btn btn-sm sc-open" onClick={() => setSoundcheck(true)}>Live EQ demo</button>
+            ) : <span className="mono" style={{ fontSize: 12, color: "var(--ink-muted)" }}>
               {state.live.scenes.find((s) => s.is_playing)?.name ?? "Stopped"}
-            </span>
+            </span>}
           </div>
 
           <MixerView
@@ -420,7 +434,7 @@ export function App() {
         </section>
       </main>
 
-      <nav className="mobile-nav">
+      <nav className="mobile-nav" style={practice ? { gridTemplateColumns: "repeat(5, 1fr)" } : undefined}>
         <button
           type="button"
           className={mobileView === "chat" ? "active" : ""}
@@ -447,6 +461,7 @@ export function App() {
             {label}
           </button>
         ))}
+        {practice && <button onClick={() => setSoundcheck(true)}>Live EQ</button>}
       </nav>
 
       {showImport && <ImportDialog onClose={() => setShowImport(false)} onImport={handleImport} />}

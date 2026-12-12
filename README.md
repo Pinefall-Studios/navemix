@@ -61,6 +61,8 @@ Open **[http://127.0.0.1:8765](http://127.0.0.1:8765)**. Look for **Practice Rig
 3. Select **Apply 2 changes** to see the fader move, or **Not now** to dismiss the suggestion.
 4. Open **Snapshots** and restore `Before rehearsal`. Try another request, such as “Move Click to the band in-ears.”
 
+For an audible demo, choose **Live EQ demo** on the Practice Rig (**Live EQ** on a phone), then **Play test track**. The 32-second instrumental loops on this device. Compare **Original** with **Auto EQ** at the same position. The blue spectrum shows the output and the gold curve shows the EQ. **Stop** resets the track. **Back to board** stops playback.
+
 The Practice Rig simulates the board and meters. **Play** changes the simulated transport state. To hear actual multitrack playback, use a playback system such as Ableton Live.
 
 Follow the [illustrated sound check](docs/user-guide.md#run-a-practice-sound-check) to compare the starting level, the pending suggestion and the applied EQ curve.
@@ -137,9 +139,11 @@ Saved connections retry automatically. See the [booth guide](docs/user-guide.md#
 | `yamaha_rcp` | Yamaha TF, QL, CL, DM3, DM7 | TCP 49280 |
 | `ah_sq`, `ah_qu` | Allen & Heath SQ, Qu | MIDI over TCP 51325 |
 | `ah_avantis` | Allen & Heath Avantis / dLive | MIDI over TCP 51326 |
-| `soundcraft_ui` | Soundcraft Ui12, Ui16, Ui24R | TCP 80 |
+| `soundcraft_ui` | Soundcraft Ui12, Ui16, Ui24R | WebSocket on TCP 80 |
 
 These are the [adapters in the codebase](src/backends/). Hardware support varies by model and firmware. The hardware mixer adapters keep a local view of channel settings and do not stream the desk's own meters. Use a separate audio input for live metering. Test a spare channel during rehearsal and confirm the result on the desk before relying on control, recall, or undo.
+
+For Yamaha QL, Allen & Heath SQ and Soundcraft Ui, use **Enter IP manually**. See [desk setup and control limits](docs/how-it-works.md#yamaha-ql-allen--heath-sq-and-soundcraft-ui) before moving a fader. SQ requires MIDI channel 1 and Linear Taper.
 
 ### Ableton Live 12
 
@@ -265,6 +269,8 @@ cargo run --locked -- eval
 npm test --prefix web
 npm run build --prefix web
 ```
+
+To run the [three network desk simulations](tests/console_simulation.py), build with `cargo build --locked` and run `python3 tests/console_simulation.py` from the repository root. The tests use Python’s standard library, temporary settings and local TCP ports. Set `NAVEMIX_BIN` if your binary lives outside `target/debug`.
 
 ## License
 

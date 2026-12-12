@@ -1,7 +1,7 @@
 //! Official Allen & Heath MIDI-over-TCP driver for SQ (51325), Qu (51325), Avantis (51326), and dLive (51325).
 
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -9,8 +9,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::backends::SessionBackend;
-use crate::eq::{EqBandUpdate, default_flat_eq, merge_eq};
+use super::{SessionBackend, check_return, input_only};
 use crate::error::{NaveMixError, Result};
 use crate::models::{
     EqFilterType, FolderKey, LiveMetersFrame, MasterState, MeterReading, MonitorMode, ReturnState,
@@ -72,6 +71,11 @@ pub fn encode_ah_mute(midi_ch: u8, channel_index: u8, mute: bool) -> Vec<u8> {
     vec![0x90 | ch, channel_index & 0x7F, vel, 0x80 | ch, channel_index & 0x7F, 0x00]
 }
 
+// SQ MIDI Protocol, Linear Taper table. The app's bottom stop is -infinity.
+fn sq_level(db: f64) -> u16 {
+    if db <= -70.0 { 0 } else { (15196.0 + db * 118.725).round().clamp(0.0, 16383.0) as u16 }
+}
+
 /// Map -70..+10 dB onto 14-bit MIDI NRPN fader travel (0..16383, unity 0 dB ≈ 12288).
 pub fn db_to_ah_14bit(db: f64) -> u16 {
     if db <= -69.5 {
@@ -118,7 +122,7 @@ impl AllenHeathBackend {
                 solo: false,
                 output: RoutingSide { route_type: "Master".into(), channel: String::new() },
                 devices: Vec::new(),
-                eq: Some(default_flat_eq()),
+                eq: None,
                 meter: MeterReading::default(),
             },
             ReturnState {
@@ -132,7 +136,7 @@ impl AllenHeathBackend {
                 solo: false,
                 output: RoutingSide { route_type: "Master".into(), channel: String::new() },
                 devices: Vec::new(),
-                eq: Some(default_flat_eq()),
+                eq: None,
                 meter: MeterReading::default(),
             },
         ];
@@ -158,7 +162,7 @@ impl AllenHeathBackend {
                     SendLevel { return_index: 1, return_name: "FX2 Delay".into(), level_db: -70.0 },
                 ],
                 devices: Vec::new(),
-                eq: Some(default_flat_eq()),
+                eq: None,
                 clips: Vec::new(),
                 meter: MeterReading::default(),
                 keeps_key: false,
@@ -214,9 +218,73 @@ impl AllenHeathBackend {
             ))
         })?;
         stream.set_write_timeout(Some(self.timeout))?;
+        if self.family == AllenHeathFamily::Sq && !self.sq_reply(&mut stream).unwrap_or(false) {
+            return Err(NaveMixError::BackendUnavailable(
+                "No SQ reply on MIDI channel 1. No change sent.".into(),
+            ));
+        }
         stream.write_all(bytes)?;
         stream.flush()?;
         Ok(())
+    }
+
+    fn probe(&self) -> Result<bool> {
+        let mut stream = TcpStream::connect_timeout(&self.resolve_addr()?, self.timeout)?;
+        if self.family == AllenHeathFamily::Sq { self.sq_reply(&mut stream) } else { Ok(true) }
+    }
+
+    fn sq_reply(&self, stream: &mut TcpStream) -> Result<bool> {
+        // Request input 1's LR level without changing it. SQ can omit repeated
+        // Control Change status bytes (MIDI running status).
+        stream.set_write_timeout(Some(self.timeout))?;
+        let cc = 0xb0 | self.midi_channel;
+        stream.write_all(&[cc, 0x63, 0x40, cc, 0x62, 0, cc, 0x60, 0x7f])?;
+        let deadline = Instant::now() + self.timeout;
+        let mut status = 0;
+        let mut data = Vec::new();
+        let mut buf = [0; 256];
+        while Instant::now() < deadline {
+            stream.set_read_timeout(Some(deadline.saturating_duration_since(Instant::now())))?;
+            let n = stream.read(&mut buf)?;
+            if n == 0 { break; }
+            for &byte in &buf[..n] {
+                match byte {
+                    0xf8.. => continue,
+                    0x80..=0xf7 => {
+                        status = byte;
+                        if status != cc || data.len() % 2 != 0 { data.clear(); }
+                    }
+                    _ if status == cc => {
+                        data.push(byte);
+                        if data.len() == 8 {
+                            if matches!(data.as_slice(), [0x63, 0x40, 0x62, 0, 6, _, 0x26, _]) {
+                                return Ok(true);
+                            }
+                            data.drain(..2);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    fn level(&self, db: f64) -> u16 {
+        if self.family == AllenHeathFamily::Sq { sq_level(db) } else { db_to_ah_14bit(db) }
+    }
+
+    fn strip(&self, index: usize, is_return: bool) -> Result<u8> {
+        if is_return {
+            check_return(index)?;
+            if self.family == AllenHeathFamily::Qu {
+                return Err(NaveMixError::Validation("Adjust FX returns on the Qu desk.".into()));
+            }
+            Ok(0x3c + index as u8)
+        } else {
+            self.ensure_channel(index)?;
+            Ok(index as u8)
+        }
     }
 
     fn cached_ping(&self) -> bool {
@@ -228,11 +296,7 @@ impl AllenHeathBackend {
                 return ok;
             }
         }
-        let ok = self
-            .resolve_addr()
-            .ok()
-            .and_then(|a| TcpStream::connect_timeout(&a, self.timeout).ok())
-            .is_some();
+        let ok = self.probe().unwrap_or(false);
         self.state.lock().unwrap_or_else(|e| e.into_inner()).last_ping = Some((Instant::now(), ok));
         ok
     }
@@ -242,7 +306,7 @@ impl AllenHeathBackend {
         if idx >= len {
             return Err(NaveMixError::Validation(format!(
                 "Channel {} out of range (1..{len}).",
-                idx + 1
+                idx.saturating_add(1)
             )));
         }
         Ok(())
@@ -286,7 +350,7 @@ impl SessionBackend for AllenHeathBackend {
             scenes: guard.scenes.clone(),
             locators: Vec::new(),
             available_inputs: (1..=n).map(|i| i.to_string()).collect(),
-            available_outputs: vec!["LR Main".into(), "Aux 1/2 (IEM)".into(), "Aux 3/4 (IEM)".into(), "Matrix 1/2 (Stream)".into()],
+            available_outputs: Vec::new(),
             stock_devices: BTreeMap::new(),
         }
     }
@@ -304,7 +368,8 @@ impl SessionBackend for AllenHeathBackend {
         Err(NaveMixError::Backend("Allen & Heath FX returns are fixed in hardware.".into()))
     }
 
-    fn rename_track(&self, track_index: usize, new_name: &str, _is_return: bool) -> Result<Value> {
+    fn rename_track(&self, track_index: usize, new_name: &str, is_return: bool) -> Result<Value> {
+        input_only(is_return)?;
         self.ensure_channel(track_index)?;
         let short: String = new_name.chars().take(12).collect();
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -319,7 +384,8 @@ impl SessionBackend for AllenHeathBackend {
         Err(NaveMixError::Backend("Cannot delete a hardware input channel; mute it instead.".into()))
     }
 
-    fn set_track_color(&self, track_index: usize, color_name: &str, _is_return: bool) -> Result<Value> {
+    fn set_track_color(&self, track_index: usize, color_name: &str, is_return: bool) -> Result<Value> {
+        input_only(is_return)?;
         self.ensure_channel(track_index)?;
         self.state.lock().unwrap_or_else(|e| e.into_inner()).tracks[track_index].color = color_name.to_string();
         Ok(json!({ "index": track_index, "color": color_name }))
@@ -327,10 +393,12 @@ impl SessionBackend for AllenHeathBackend {
 
     fn set_volume(&self, track_index: usize, db: f64, is_return: bool) -> Result<Value> {
         let clamped = round_n(db.clamp(-70.0, 10.0), 2);
-        let val14 = db_to_ah_14bit(clamped);
+        let strip = self.strip(track_index, is_return)?;
+        let val14 = self.level(clamped);
         let (msb, lsb) = match self.family {
             AllenHeathFamily::Qu => (track_index as u8, 0x17),
-            AllenHeathFamily::Sq | AllenHeathFamily::Avantis => {
+            AllenHeathFamily::Sq => (0x40, strip),
+            AllenHeathFamily::Avantis => {
                 if is_return {
                     (0x4F, track_index as u8)
                 } else {
@@ -351,22 +419,26 @@ impl SessionBackend for AllenHeathBackend {
         Ok(json!({ "volume_db": clamped }))
     }
 
-    fn set_pan(&self, track_index: usize, pan: f64, _is_return: bool) -> Result<Value> {
-        self.ensure_channel(track_index)?;
+    fn set_pan(&self, track_index: usize, pan: f64, is_return: bool) -> Result<Value> {
+        if self.family != AllenHeathFamily::Sq { input_only(is_return)?; }
+        let strip = self.strip(track_index, is_return)?;
         let clamped = round_n(pan.clamp(-1.0, 1.0), 3);
-        let val14 = (((clamped + 1.0) * 0.5) * 16383.0).round() as u16;
-        let pkt = encode_ah_fader_nrpn(self.midi_channel, 0x50, track_index as u8, val14);
-        self.send_midi_tcp(&pkt)?;
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).tracks[track_index].pan = clamped;
+        let scaled = (clamped + 1.0) * 8191.5;
+        let val14 = if self.family == AllenHeathFamily::Sq { scaled.floor() } else { scaled.round() } as u16;
+        self.send_midi_tcp(&encode_ah_fader_nrpn(self.midi_channel, 0x50, strip, val14))?;
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if is_return { state.returns[track_index].pan = clamped; } else { state.tracks[track_index].pan = clamped; }
         Ok(json!({ "pan": clamped }))
     }
 
     fn set_mute(&self, track_index: usize, on: bool, is_return: bool) -> Result<Value> {
-        if !is_return {
-            self.ensure_channel(track_index)?;
-        }
-        let note = if is_return { 0x60 + track_index as u8 } else { track_index as u8 };
-        let pkt = encode_ah_mute(self.midi_channel, note, on);
+        let strip = self.strip(track_index, is_return)?;
+        let pkt = if self.family == AllenHeathFamily::Sq {
+            encode_ah_fader_nrpn(self.midi_channel, 0, strip, u16::from(on))
+        } else {
+            let note = if is_return { 0x60 + track_index as u8 } else { strip };
+            encode_ah_mute(self.midi_channel, note, on)
+        };
         self.send_midi_tcp(&pkt)?;
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if is_return {
@@ -377,21 +449,23 @@ impl SessionBackend for AllenHeathBackend {
         Ok(json!({ "mute": on }))
     }
 
-    fn set_solo(&self, track_index: usize, on: bool, _is_return: bool) -> Result<Value> {
-        self.ensure_channel(track_index)?;
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).tracks[track_index].solo = on;
-        Ok(json!({ "solo": on }))
+    fn set_solo(&self, _: usize, _: bool, _: bool) -> Result<Value> {
+        Err(NaveMixError::Backend("Use PAFL on the Allen & Heath desk.".into()))
     }
 
-    fn set_send(&self, track_index: usize, return_index: usize, db: f64, _is_return: bool) -> Result<Value> {
+    fn set_send(&self, track_index: usize, return_index: usize, db: f64, is_return: bool) -> Result<Value> {
+        check_return(return_index)?;
+        input_only(is_return)?;
         self.ensure_channel(track_index)?;
         let clamped = round_n(db.clamp(-70.0, 10.0), 2);
-        let pkt = encode_ah_fader_nrpn(
-            self.midi_channel,
-            0x41 + (return_index as u8).min(11),
-            track_index as u8,
-            db_to_ah_14bit(clamped),
-        );
+        let (msb, lsb) = if self.family == AllenHeathFamily::Sq {
+            // Four FX send parameters per input, starting at 4C 14.
+            let address = 0x14 + track_index * 4 + return_index;
+            (0x4c + (address >> 7) as u8, (address & 0x7f) as u8)
+        } else {
+            (0x41 + return_index as u8, track_index as u8)
+        };
+        let pkt = encode_ah_fader_nrpn(self.midi_channel, msb, lsb, self.level(clamped));
         self.send_midi_tcp(&pkt)?;
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(s) = guard.tracks[track_index].sends.get_mut(return_index) {
@@ -403,13 +477,8 @@ impl SessionBackend for AllenHeathBackend {
     fn set_record_arm(&self, _t: usize, _o: bool) -> Result<Value> { Ok(json!({ "record_arm": false })) }
     fn set_monitoring(&self, _t: usize, _m: MonitorMode) -> Result<Value> { Ok(json!({ "monitoring": "in" })) }
     fn set_input(&self, _t: usize, it: &str, ch: &str) -> Result<Value> { Ok(json!({ "input": { "type": it, "channel": ch } })) }
-    fn set_output(&self, track_index: usize, ot: &str, ch: &str, _r: bool) -> Result<Value> {
-        self.ensure_channel(track_index)?;
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).tracks[track_index].output = RoutingSide {
-            route_type: ot.to_string(),
-            channel: ch.to_string(),
-        };
-        Ok(json!({ "output": { "type": ot, "channel": ch } }))
+    fn set_output(&self, _: usize, _: &str, _: &str, _: bool) -> Result<Value> {
+        Err(NaveMixError::Backend("Set main and monitor routing on the desk.".into()))
     }
 
     fn list_presets(&self, _d: &str) -> Result<Vec<String>> { Ok(Vec::new()) }
@@ -423,18 +492,12 @@ impl SessionBackend for AllenHeathBackend {
         Err(NaveMixError::Backend("FX rack macros are adjusted directly on the console.".into()))
     }
 
-    fn set_eq_band(&self, track_index: usize, band: u8, on: Option<bool>, filter_type: Option<EqFilterType>, freq_hz: Option<f64>, gain_db: Option<f64>, q: Option<f64>, _r: bool) -> Result<Value> {
-        self.ensure_channel(track_index)?;
-        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let tr = &mut guard.tracks[track_index];
-        tr.eq = Some(merge_eq(tr.eq.as_ref(), &[EqBandUpdate { band, on, filter_type, freq_hz, gain_db, q }], false));
-        Ok(json!({ "band": band, "gain_db": gain_db }))
+    fn set_eq_band(&self, _: usize, _: u8, _: Option<bool>, _: Option<EqFilterType>, _: Option<f64>, _: Option<f64>, _: Option<f64>, _: bool) -> Result<Value> {
+        Err(NaveMixError::Backend("Adjust EQ on the Allen & Heath desk.".into()))
     }
 
-    fn reset_eq(&self, track_index: usize, _r: bool) -> Result<Value> {
-        self.ensure_channel(track_index)?;
-        self.state.lock().unwrap_or_else(|e| e.into_inner()).tracks[track_index].eq = Some(default_flat_eq());
-        Ok(json!({ "reset": true }))
+    fn reset_eq(&self, _: usize, _: bool) -> Result<Value> {
+        Err(NaveMixError::Backend("Reset EQ on the Allen & Heath desk.".into()))
     }
 
     fn set_tempo(&self, _b: f64) -> Result<Value> { Err(NaveMixError::Backend("Console does not host playback tempo.".into())) }
@@ -460,10 +523,13 @@ impl SessionBackend for AllenHeathBackend {
     fn delete_scene(&self, _s: usize) -> Result<Value> { Err(NaveMixError::Backend("Scenes are managed on the console.".into())) }
 
     fn fire_scene(&self, scene_index: usize) -> Result<Value> {
+        if scene_index >= self.state.lock().unwrap_or_else(|e| e.into_inner()).scenes.len() {
+            return Err(NaveMixError::Validation("Scene index out of range.".into()));
+        }
         let bank = (scene_index / 128) as u8;
         let prog = (scene_index % 128) as u8;
         let ch = self.midi_channel & 0x0F;
-        let _ = self.send_midi_tcp(&[0xB0 | ch, 0x00, bank, 0xC0 | ch, prog]);
+        self.send_midi_tcp(&[0xB0 | ch, 0x00, bank, 0xC0 | ch, prog])?;
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         guard.active_scene = Some(scene_index);
         for sc in &mut guard.scenes { sc.is_playing = sc.index == scene_index; }

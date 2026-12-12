@@ -1193,6 +1193,23 @@ impl<'a> Executor<'a> {
             }
             Action::SetEq { track, bands, flat_first, song } => {
                 let s = self.resolve_track(track, true)?;
+                // Validate every requested band before a reset or any live write.
+                if matches!(self.backend.name(), "yamaha_rcp" | "ah_sq" | "ah_qu" | "ah_avantis") {
+                    return Err(NaveMixError::Validation("Adjust EQ directly on this console.".into()));
+                }
+                if self.backend.name() == "soundcraft_ui"
+                    && bands.iter().any(|b| !matches!(b.filter_type, None | Some(EqFilterType::Bell)))
+                {
+                    return Err(NaveMixError::Validation("Ui EQ supports bell bands 1–4.".into()));
+                }
+                if let Some(eq) = s.eq()
+                    && let Some(unknown) = bands.iter().find(|b| !eq.bands.iter().any(|slot| slot.band == b.band))
+                {
+                    return Err(NaveMixError::Validation(format!(
+                        "EQ band {} is unavailable on {}. Choose one of its {} bands.",
+                        unknown.band, s.name(), eq.bands.len()
+                    )));
+                }
                 let updates: Vec<EqBandUpdate> = bands
                     .iter()
                     .map(|b| EqBandUpdate {
@@ -1212,7 +1229,10 @@ impl<'a> Executor<'a> {
                         let base_eq = mixes
                             .get_song_mix(sname)
                             .and_then(|m| m.tracks.get(&s.name().to_ascii_lowercase()).and_then(|t| t.eq.clone()));
-                        let merged = merge_eq(base_eq.as_ref().or_else(|| s.eq()), &updates, *flat_first);
+                        let mut merged = merge_eq(base_eq.as_ref().or_else(|| s.eq()), &updates, *flat_first);
+                        if let Some(eq) = s.eq() {
+                            merged.bands.truncate(eq.bands.len());
+                        }
                         let desc = describe_eq(Some(&merged));
                         mixes.update_track_in_song(sname, s.name(), None, None, None, None, Some(merged), Some(&snap));
                         return Ok(format!("Saved EQ on \"{}\" for \"{sname}\": {desc}.", s.name()));

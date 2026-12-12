@@ -803,7 +803,11 @@ impl NaveMixApp {
                 backend.set_output(idx, t, ch, is_return)?
             }
             "set_eq_band" => {
-                let band = args["band"].as_u64().unwrap_or(1) as u8;
+                let band = match args.get("band") {
+                    None => 1,
+                    Some(value) => value.as_u64().and_then(|n| u8::try_from(n).ok())
+                        .ok_or_else(|| NaveMixError::Validation("Invalid EQ band.".into()))?,
+                };
                 let on = args.get("on").and_then(Value::as_bool);
                 let ft: Option<EqFilterType> = args
                     .get("type")

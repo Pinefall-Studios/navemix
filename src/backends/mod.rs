@@ -14,6 +14,22 @@ use serde_json::Value;
 use crate::error::Result;
 use crate::models::{EqFilterType, LiveMetersFrame, MonitorMode, SessionSnapshot, TrackKind};
 
+// These three drivers expose two destination strips. Validate before converting
+// an index to a MIDI byte or composing a console address.
+fn check_return(index: usize) -> Result<()> {
+    if index >= 2 {
+        return Err(crate::error::NaveMixError::Validation("Choose return A or B.".into()));
+    }
+    Ok(())
+}
+
+fn input_only(is_return: bool) -> Result<()> {
+    if is_return {
+        return Err(crate::error::NaveMixError::Validation("This control only works on inputs.".into()));
+    }
+    Ok(())
+}
+
 pub trait SessionBackend: Send + Sync {
     fn name(&self) -> &'static str;
     fn ping(&self) -> bool;
