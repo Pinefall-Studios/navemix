@@ -41,7 +41,7 @@ export function ImportDialog({ onClose, onImport }: Props) {
         </div>
 
         <p style={{ margin: 0, fontSize: 12.5, color: "var(--ink-secondary)" }}>
-          Pick a MultiTracks, Washed, or stem folder. HolySound measures levels, detects key &amp; tempo, and groups
+          Pick a MultiTracks, Washed, or stem folder. NaveMix measures levels, detects key &amp; tempo, and groups
           stems onto your canonical church part tracks.
         </p>
 
@@ -86,7 +86,7 @@ export function ImportDialog({ onClose, onImport }: Props) {
         {err && <div style={{ color: "#fca5a5", fontSize: 12.5 }}>{err}</div>}
 
         <input
-          placeholder="Anything HolySound should know? (e.g. 'Play this song in D')"
+          placeholder="Anything NaveMix should know? (e.g. 'Play this song in D')"
           value={note}
           onChange={(e) => setNote(e.target.value)}
           style={{

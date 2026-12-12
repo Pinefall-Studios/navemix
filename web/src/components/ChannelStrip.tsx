@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { dbToPercent, formatLevel, percentToDb } from "../api";
 import type { DiagnosticItem, MeterReading, ReturnState, TrackState } from "../types";
 
@@ -7,6 +7,8 @@ interface Props {
   isReturn?: boolean;
   colorHex: string;
   meter: MeterReading;
+  liveInputLabel?: string | null;
+  liveInputActive?: boolean;
   selected: boolean;
   touched: boolean;
   issue?: DiagnosticItem;
@@ -23,6 +25,8 @@ export function ChannelStrip({
   isReturn = false,
   colorHex,
   meter,
+  liveInputLabel = null,
+  liveInputActive = false,
   selected,
   touched,
   issue,
@@ -32,6 +36,7 @@ export function ChannelStrip({
   onSolo,
 }: Props) {
   const [dragPct, setDragPct] = useState<number | null>(null);
+  const lastSentAt = useRef<number>(0);
   const pct = dragPct ?? dbToPercent(strip.volume_db);
   const litSegs = Math.round(Math.min(1, meter.peak) * SEGMENTS);
 
@@ -53,6 +58,9 @@ export function ChannelStrip({
   } else if (track?.output.type === "Ext. Out") {
     pillText = "In-Ears";
     pillClass = "iem";
+  } else if (liveInputLabel) {
+    pillText = liveInputActive ? `● ${liveInputLabel}` : liveInputLabel;
+    pillClass = liveInputActive ? "live-in" : "";
   } else if (track?.input.type === "Ext. In") {
     pillText = `Mic ${track.input.channel}`;
   } else {
@@ -60,6 +68,22 @@ export function ChannelStrip({
   }
 
   const displayName = isReturn ? strip.name.replace(/^[A-Z]-/, "") : strip.name;
+
+  const handleDragChange = (nextPct: number) => {
+    setDragPct(nextPct);
+    // Live throttled hardware glide (~15 Hz) so real Behringer/Yamaha/Ableton faders move smoothly in real time
+    const now = performance.now();
+    if (now - lastSentAt.current >= 65) {
+      lastSentAt.current = now;
+      onVolume(percentToDb(nextPct));
+    }
+  };
+
+  const commitDrag = (finalPct: number) => {
+    lastSentAt.current = performance.now();
+    onVolume(percentToDb(finalPct));
+    setDragPct(null);
+  };
 
   return (
     <div
@@ -95,7 +119,11 @@ export function ChannelStrip({
       </div>
 
       <div className="fader-zone">
-        <div className="fader-track-wrap">
+        <div
+          className="fader-track-wrap"
+          onDoubleClick={() => commitDrag(80)}
+          title="Drag fader smoothly — double-click to snap to 80% (unity)"
+        >
           <div className="fader-slot">
             <div
               className="fader-fill"
@@ -121,17 +149,9 @@ export function ChannelStrip({
             value={pct}
             aria-label={`${displayName} volume`}
             className="fader-input-overlay"
-            onChange={(e) => setDragPct(Number(e.target.value))}
-            onPointerUp={() => {
-              if (dragPct !== null) {
-                onVolume(percentToDb(dragPct));
-                setDragPct(null);
-              }
-            }}
-            onKeyUp={(e) => {
-              onVolume(percentToDb(Number((e.target as HTMLInputElement).value)));
-              setDragPct(null);
-            }}
+            onChange={(e) => handleDragChange(Number(e.target.value))}
+            onPointerUp={(e) => commitDrag(Number((e.target as HTMLInputElement).value))}
+            onKeyUp={(e) => commitDrag(Number((e.target as HTMLInputElement).value))}
           />
         </div>
 

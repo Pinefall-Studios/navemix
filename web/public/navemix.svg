@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="#f5b041">
+  <title>NaveMix</title>
+  <path d="M2 30V18C2 10 8 4 16 1c8 3 14 9 14 17v12h-5V18c0-5-3.5-9.2-9-11.6C10.5 8.8 7 13 7 18v12Z"/>
+  <path d="M14 15v-4l2-1.5 2 1.5v4zm0 9h4v6h-4z"/>
+  <rect x="9.5" y="17" width="13" height="5" rx="1.4"/>
+</svg>

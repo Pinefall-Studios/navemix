@@ -180,6 +180,13 @@ export interface CheckpointSummary {
   created_at: string;
 }
 
+export interface ConsoleSettings {
+  backend: string;
+  host: string;
+  port: number;
+  channels: number;
+}
+
 export interface AppStatePayload {
   live: SessionSnapshot;
   diagnostics: DiagnosticItem[];
@@ -188,6 +195,8 @@ export interface AppStatePayload {
     model: string;
     ready: boolean;
     is_demo?: boolean;
+    mode?: "subscription" | "api" | "local";
+    label?: string;
     note?: string;
     error?: string;
   };
@@ -207,6 +216,34 @@ export interface AppStatePayload {
     songs: Record<string, { has_saved_mix: boolean; checkpoints: CheckpointSummary[] }>;
   };
   imports: Record<string, number>;
+  console?: ConsoleSettings;
+  midi?: {
+    connected_input: string | null;
+    connected_output: string | null;
+    profile: string;
+  };
+  audio_inputs?: AudioInputsSummary;
+}
+
+export interface AudioInputSpectrum {
+  sub: number;
+  low: number;
+  low_mid: number;
+  high_mid: number;
+  high: number;
+}
+
+export interface AudioInputMeterReading {
+  source_id: string;
+  active: boolean;
+  peak: number;
+  average: number;
+  peak_dbfs: number;
+  rms_dbfs: number;
+  clipping: boolean;
+  spectrum: AudioInputSpectrum;
+  ringing_hz?: number | null;
+  error?: string | null;
 }
 
 export interface LiveMetersFrame {
@@ -214,6 +251,7 @@ export interface LiveMetersFrame {
   tracks?: MeterReading[];
   returns?: MeterReading[];
   master?: MeterReading;
+  audio_inputs?: AudioInputMeterReading[];
 }
 
 export interface FolderListing {
@@ -225,3 +263,219 @@ export interface FolderListing {
   folders: { name: string; path: string; audio: number }[];
   audio: string[];
 }
+
+export interface AIProviderEntry {
+  id: string;
+  ecosystem: "claude" | "chatgpt" | "google" | "other";
+  mode: "subscription" | "api" | "local";
+  label: string;
+  subtitle: string;
+  env_var?: string;
+  default_model: string;
+  models: { id: string; label: string }[];
+  install_cmd?: string;
+  login_cmd?: string;
+  logout_cmd?: string;
+  status: {
+    installed: boolean;
+    logged_in: boolean;
+    detail: string;
+    source?: string;
+    hint?: string;
+  };
+}
+
+export interface AIAccountsPayload {
+  active: AppStatePayload["ai"];
+  configured_provider: string;
+  configured_model: string;
+  gloo_tradition: string;
+  terms_notice?: string;
+  providers: AIProviderEntry[];
+}
+
+export interface ConsoleCatalogEntry {
+  id: string;
+  brand: string;
+  label: string;
+  subtitle: string;
+  protocol: string;
+  default_host: string;
+  default_port: number;
+  default_channels: number;
+  needs_network: boolean;
+}
+
+export interface ConsoleConfigPayload {
+  catalog: ConsoleCatalogEntry[];
+  config: ConsoleSettings;
+  active_backend: string;
+  connected: boolean;
+  error: string | null;
+}
+
+export interface ConsoleProbeResult {
+  reachable: boolean;
+  backend: string;
+  host: string;
+  port: number;
+  latency_ms: number;
+  protocol: string;
+  detail: string;
+}
+
+export interface DiscoveredConsole {
+  backend: string;
+  label: string;
+  host: string;
+  port: number;
+  detail: string;
+}
+
+export type MidiMsgKind = "cc" | "note" | "pitch_bend" | "program_change";
+export type MidiTargetAction =
+  | "set_volume"
+  | "set_mute"
+  | "set_solo"
+  | "set_pan"
+  | "fire_scene"
+  | "next_song"
+  | "play_stop";
+
+export interface MidiMapping {
+  id: string;
+  label: string;
+  channel: number;
+  kind: MidiMsgKind;
+  number: number;
+  action: MidiTargetAction;
+  track_index?: number | null;
+  scene_index?: number | null;
+}
+
+export interface MidiActivityEvent {
+  direction: "in" | "out";
+  channel: number;
+  kind: MidiMsgKind;
+  number: number;
+  value: number;
+  summary: string;
+  ts: string;
+}
+
+export interface MidiStatusPayload {
+  available_inputs: string[];
+  available_outputs: string[];
+  connected_input: string | null;
+  connected_output: string | null;
+  profile: string;
+  mirror_output: boolean;
+  mappings: MidiMapping[];
+  learning: {
+    label: string;
+    action: MidiTargetAction;
+    track_index?: number | null;
+    scene_index?: number | null;
+  } | null;
+  activity: MidiActivityEvent[];
+  profiles: { id: string; label: string; subtitle: string }[];
+}
+
+export interface NetworkInfoPayload {
+  bind_host: string;
+  port: number;
+  lan_exposed: boolean;
+  local_url: string;
+  lan_ips: string[];
+  lan_urls: string[];
+  pin_enabled: boolean;
+  pin: string;
+  lan_command: string;
+}
+
+export type AudioSourceKind = "system_device" | "browser_input";
+export type ChannelSelection = "all" | "mono" | "stereo";
+export type AudioInputRole = "channel_input" | "room_mic" | "broadcast_feed" | "aux_line";
+
+export interface AudioDeviceInfo {
+  id: string;
+  name: string;
+  manufacturer: string | null;
+  is_default: boolean;
+  is_input: boolean;
+  is_output: boolean;
+  channels: number;
+  sample_rate: number;
+  sample_format: string;
+  interface_type: string;
+  device_type: string;
+  category: string;
+}
+
+export interface AudioInputSourceView {
+  id: string;
+  label: string;
+  kind: AudioSourceKind;
+  device_id: string | null;
+  device_name: string;
+  channel_mode: ChannelSelection;
+  channel: number;
+  gain_db: number;
+  enabled: boolean;
+  muted: boolean;
+  role: AudioInputRole;
+  route_to_track: string | null;
+  device_channels: number;
+  sample_rate: number;
+  category: string;
+  meter: AudioInputMeterReading;
+}
+
+export interface AudioInputStatusPayload {
+  host_name: string;
+  default_input_id: string | null;
+  default_input_name: string | null;
+  default_output_id: string | null;
+  default_output_name: string | null;
+  available_inputs: AudioDeviceInfo[];
+  available_outputs: AudioDeviceInfo[];
+  sources: AudioInputSourceView[];
+  active_count: number;
+  clipping: boolean;
+  monitor_enabled: boolean;
+  monitor_output_device: string | null;
+  monitor_volume_db: number;
+}
+
+export interface AudioInputsSummarySource {
+  id: string;
+  label: string;
+  kind: AudioSourceKind;
+  device_name: string;
+  channel_mode: ChannelSelection;
+  channel: number;
+  enabled: boolean;
+  muted: boolean;
+  role: AudioInputRole;
+  route_to_track: string | null;
+  active: boolean;
+  peak: number;
+  peak_dbfs: number;
+  clipping: boolean;
+  ringing_hz?: number | null;
+}
+
+export interface AudioInputsSummary {
+  host_name: string;
+  detected_count: number;
+  default_mic: string | null;
+  total_count: number;
+  enabled_count: number;
+  active_count: number;
+  max_peak: number;
+  clipping: boolean;
+  monitor_enabled: boolean;
+  sources: AudioInputsSummarySource[];
+}
+
+export type SettingsTabId = "ai" | "console" | "audio" | "midi" | "network";

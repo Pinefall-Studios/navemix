@@ -1,4 +1,21 @@
-import type { AppStatePayload, FolderListing } from "./types";
+import type {
+  AIAccountsPayload,
+  AppStatePayload,
+  AudioInputRole,
+  AudioInputSpectrum,
+  AudioInputStatusPayload,
+  AudioSourceKind,
+  ChannelSelection,
+  ConsoleConfigPayload,
+  ConsoleProbeResult,
+  ConsoleSettings,
+  DiscoveredConsole,
+  FolderListing,
+  MidiMapping,
+  MidiStatusPayload,
+  MidiTargetAction,
+  NetworkInfoPayload,
+} from "./types";
 
 const FADER_LAW: [number, number][] = [
   [-70, 0],
@@ -49,9 +66,26 @@ export function formatPan(pan: number): string {
   return pan < 0 ? `${pct}% L` : `${pct}% R`;
 }
 
+export function boothPin(): string | null {
+  return localStorage.getItem("navemix-pin") ?? localStorage.getItem("holysound-pin");
+}
+
+export function saveBoothPin(pin: string) {
+  localStorage.setItem("navemix-pin", pin);
+  localStorage.removeItem("holysound-pin");
+}
+
 function pinHeader(): Record<string, string> {
-  const pin = localStorage.getItem("holysound-pin");
-  return pin ? { "X-HolySound-Pin": pin } : {};
+  const pin = boothPin();
+  return pin ? { "X-NaveMix-Pin": pin } : {};
+}
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
 }
 
 async function req<T>(path: string, body?: unknown): Promise<T> {
@@ -72,7 +106,7 @@ async function req<T>(path: string, body?: unknown): Promise<T> {
     } catch {
       // keep fallback
     }
-    throw new Error(msg);
+    throw new ApiError(msg, res.status);
   }
   return res.json();
 }
@@ -82,7 +116,8 @@ export const api = {
   chat: (message: string) => req<AppStatePayload>("/api/chat", { message }),
   applyProposal: (id: string) => req<AppStatePayload>(`/api/proposals/${id}/apply`, {}),
   dismissProposal: (id: string) => req<AppStatePayload>(`/api/proposals/${id}/dismiss`, {}),
-  runExpert: (goal = "") => req<AppStatePayload & { expert: { ok: boolean; applied: number; summary: string } }>("/api/expert", { goal }),
+  runExpert: (goal = "") =>
+    req<AppStatePayload & { expert: { ok: boolean; applied: number; summary: string } }>("/api/expert", { goal }),
   liveCmd: (cmd: string, args: Record<string, unknown> = {}) =>
     req<{ result: unknown; state: AppStatePayload }>("/api/live", { cmd, args }),
   songMix: (payload: { op: string; song?: string | null; label?: string; checkpoint_id?: string }) =>
@@ -90,7 +125,130 @@ export const api = {
   updateRoom: (payload: { add?: string[]; remove?: number[] }) => req<AppStatePayload>("/api/room", payload),
   moveFolder: (track: string, folder: string) => req<AppStatePayload>("/api/track-folder", { track, folder }),
   setTrackKey: (track: string, follows: boolean) => req<AppStatePayload>("/api/track-key", { track, follows }),
-  browseFolders: (path?: string) => req<FolderListing>(path ? `/api/folders?path=${encodeURIComponent(path)}` : "/api/folders"),
+  browseFolders: (path?: string) =>
+    req<FolderListing>(path ? `/api/folders?path=${encodeURIComponent(path)}` : "/api/folders"),
   importFolder: (folder: string, note = "") => req<{ state: AppStatePayload }>("/api/import", { folder, note }),
   resetChat: () => req<AppStatePayload>("/api/reset", {}),
+
+  // AI Accounts & Official CLI Subscriptions
+  getAIAccounts: (refresh = false) =>
+    req<AIAccountsPayload>(refresh ? "/api/ai/accounts?refresh=1" : "/api/ai/accounts"),
+  updateAIConfig: (payload: {
+    provider?: string;
+    model?: string;
+    api_keys?: Record<string, string | null>;
+    gloo_tradition?: string;
+  }) => req<{ accounts: AIAccountsPayload; state: AppStatePayload }>("/api/ai/config", payload),
+  launchAILogin: (provider: string) =>
+    req<{ started: boolean; message: string; command: string }>("/api/ai/login", { provider }),
+  logoutAI: (provider: string) =>
+    req<{ result: { ok: boolean; message: string }; accounts: AIAccountsPayload; state: AppStatePayload }>(
+      "/api/ai/logout",
+      { provider },
+    ),
+  testAIConnection: () =>
+    req<{ ok: boolean; provider: string; model: string; elapsed_ms: number; reply: string }>("/api/ai/test", {}),
+
+  // Sound Console & Discovery
+  getConsoleConfig: () => req<ConsoleConfigPayload>("/api/console/config"),
+  updateConsoleConfig: (payload: ConsoleSettings) =>
+    req<{ console: ConsoleConfigPayload; state: AppStatePayload }>("/api/console/config", payload),
+  testConsoleConnection: (payload: { backend: string; host: string; port: number }) =>
+    req<ConsoleProbeResult>("/api/console/test", payload),
+  scanNetworkConsoles: () => req<{ discovered: DiscoveredConsole[] }>("/api/console/scan", {}),
+
+  // MIDI Controller & Hardware Bridge
+  getMidiStatus: () => req<MidiStatusPayload>("/api/midi/status"),
+  updateMidiConfig: (payload: {
+    input_port?: string | null;
+    output_port?: string | null;
+    profile?: string;
+    mirror_output?: boolean;
+    mappings?: MidiMapping[];
+    reset_profile_mappings?: boolean;
+  }) => req<{ midi: MidiStatusPayload; state: AppStatePayload }>("/api/midi/config", payload),
+  midiLearn: (
+    payload:
+      | { cancel: true }
+      | { label: string; action: MidiTargetAction; track_index?: number | null; scene_index?: number | null },
+  ) => req<MidiStatusPayload>("/api/midi/learn", payload),
+  testMidiOutput: () => req<{ ok: boolean; message: string }>("/api/midi/test", {}),
+
+  // Church Wi-Fi / LAN Remote Access
+  getNetworkInfo: () => req<NetworkInfoPayload>("/api/network/info"),
+  updateNetworkConfig: (payload: { pin_enabled?: boolean; pin?: string; regenerate_pin?: boolean }) =>
+    req<NetworkInfoPayload>("/api/network/config", payload),
+
+  // Multi-Source Live Audio Inputs (Local Mic, USB Interfaces, Virtual/Loopback, Browser)
+  getAudioStatus: () => req<AudioInputStatusPayload>("/api/audio/status"),
+  rescanAudioDevices: () =>
+    req<{ audio: AudioInputStatusPayload; state: AppStatePayload }>("/api/audio/rescan", {}),
+  enableLocalMic: (route_to_track?: string) =>
+    req<{ source: unknown; audio: AudioInputStatusPayload; state: AppStatePayload }>(
+      "/api/audio/sources/quick-mic",
+      route_to_track ? { route_to_track } : {},
+    ),
+  addAudioSource: (payload: {
+    label?: string;
+    kind?: AudioSourceKind;
+    device_id?: string | null;
+    device_name?: string;
+    channel_mode?: ChannelSelection;
+    channel?: number;
+    gain_db?: number;
+    enabled?: boolean;
+    role?: AudioInputRole;
+    route_to_track?: string | null;
+  }) =>
+    req<{ source: { id: string; label: string }; audio: AudioInputStatusPayload; state: AppStatePayload }>(
+      "/api/audio/sources",
+      payload,
+    ),
+  updateAudioSource: (
+    id: string,
+    patch: {
+      label?: string;
+      device_id?: string | null;
+      device_name?: string;
+      channel_mode?: ChannelSelection;
+      channel?: number;
+      gain_db?: number;
+      enabled?: boolean;
+      muted?: boolean;
+      role?: AudioInputRole;
+      route_to_track?: string | null;
+    },
+  ) =>
+    req<{ source: unknown; audio: AudioInputStatusPayload; state: AppStatePayload }>(
+      `/api/audio/sources/${encodeURIComponent(id)}`,
+      patch,
+    ),
+  deleteAudioSource: (id: string) =>
+    req<{ audio: AudioInputStatusPayload; state: AppStatePayload }>(
+      `/api/audio/sources/${encodeURIComponent(id)}/delete`,
+      {},
+    ),
+  createTrackFromAudioSource: (id: string) =>
+    req<{ track_index: number; track_name: string; audio: AudioInputStatusPayload; state: AppStatePayload }>(
+      `/api/audio/sources/${encodeURIComponent(id)}/create-track`,
+      {},
+    ),
+  ingestBrowserAudio: (
+    frames: {
+      source_id: string;
+      peak: number;
+      average: number;
+      peak_dbfs: number;
+      rms_dbfs: number;
+      clipping: boolean;
+      spectrum: AudioInputSpectrum;
+      ringing_hz: number | null;
+    }[],
+  ) => req<{ ok: boolean; updated: number }>("/api/audio/browser-ingest", { frames }),
+  updateAudioSettings: (payload: {
+    monitor_enabled?: boolean;
+    monitor_output_device?: string | null;
+    monitor_volume_db?: number;
+  }) =>
+    req<{ audio: AudioInputStatusPayload; state: AppStatePayload }>("/api/audio/settings", payload),
 };

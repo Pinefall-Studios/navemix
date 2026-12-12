@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { api } from "./api";
+import { Brand } from "./components/Brand";
+import { ApiError, api, boothPin, saveBoothPin } from "./api";
+import { syncActiveBrowserCaptures } from "./audioBrowser";
 import { ChatPane } from "./components/ChatPane";
 import { CheckpointsDialog } from "./components/CheckpointsDialog";
 import { HeaderBar } from "./components/HeaderBar";
@@ -7,8 +9,15 @@ import { HelpDialog } from "./components/HelpDialog";
 import { ImportDialog } from "./components/ImportDialog";
 import { MixerView } from "./components/MixerView";
 import { RoomView } from "./components/RoomView";
+import { SettingsDialog } from "./components/SettingsDialog";
 import { SongsView } from "./components/SongsView";
-import type { AppStatePayload, LiveMetersFrame, MeterReading } from "./types";
+import type {
+  AppStatePayload,
+  LiveMetersFrame,
+  MeterReading,
+  MidiActivityEvent,
+  SettingsTabId,
+} from "./types";
 
 type TabId = "mixer" | "songs" | "room";
 type MobileView = "chat" | TabId;
@@ -27,6 +36,11 @@ export function App() {
   const [showImport, setShowImport] = useState(false);
   const [showCheckpoints, setShowCheckpoints] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTabId | null>(null);
+  const [midiPulse, setMidiPulse] = useState(false);
+  const [liveMidiEvent, setLiveMidiEvent] = useState<MidiActivityEvent | null>(null);
+  const [pinRequired, setPinRequired] = useState(false);
+  const [pinInput, setPinInput] = useState("");
   const [toast, setToast] = useState<{ text: string; kind: "info" | "error" } | null>(null);
 
   const notify = useCallback((text: string, kind: "info" | "error" = "info") => {
@@ -42,8 +56,13 @@ export function App() {
   const refresh = useCallback(async () => {
     try {
       const next = await api.getState();
+      setPinRequired(false);
       setState(next);
     } catch (e) {
+      if (e instanceof ApiError && e.status === 401) {
+        setPinRequired(true);
+        return;
+      }
       notify((e as Error).message, "error");
     }
   }, [notify]);
@@ -55,7 +74,18 @@ export function App() {
   }, [refresh]);
 
   useEffect(() => {
-    const es = new EventSource("/api/events");
+    const valid = new Set(
+      (state?.audio_inputs?.sources ?? [])
+        .filter((s) => s.kind === "browser_input" && s.enabled)
+        .map((s) => s.id),
+    );
+    syncActiveBrowserCaptures(valid);
+  }, [state?.audio_inputs?.sources]);
+
+  useEffect(() => {
+    const pin = boothPin();
+    const qs = pin ? `?pin=${encodeURIComponent(pin)}` : "";
+    const es = new EventSource(`/api/events${qs}`);
     es.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
@@ -69,8 +99,23 @@ export function App() {
           setStreamThink((prev) => prev + String(msg.data ?? ""));
         } else if (msg.type === "tool") {
           setStreamTool(String(msg.data ?? ""));
-        } else if (msg.type === "crew") {
+        } else if (msg.type === "crew" || msg.type === "sync") {
           void refresh();
+        } else if (msg.type === "midi") {
+          setLiveMidiEvent(msg.data as MidiActivityEvent);
+          setMidiPulse(true);
+          window.setTimeout(() => setMidiPulse(false), 320);
+        } else if (msg.type === "midi_learned") {
+          setLiveMidiEvent({
+            direction: "in",
+            channel: msg.data?.channel ?? 1,
+            kind: msg.data?.kind ?? "cc",
+            number: msg.data?.number ?? 0,
+            value: 127,
+            summary: `Learned ${msg.data?.label ?? "MIDI control"}`,
+            ts: new Date().toISOString(),
+          });
+          notify(`MIDI Learned: ${msg.data?.label ?? "Control bound"}!`);
         } else if (msg.type === "end") {
           setStreamText("");
           setStreamThink("");
@@ -82,10 +127,21 @@ export function App() {
       }
     };
     return () => es.close();
-  }, [refresh]);
+  }, [refresh, notify, pinRequired]);
 
   useEffect(() => {
-    const es = new EventSource("/api/meters");
+    const valid = new Set(
+      (state?.audio_inputs?.sources ?? [])
+        .filter((s) => s.kind === "browser_input" && s.enabled)
+        .map((s) => s.id),
+    );
+    syncActiveBrowserCaptures(valid);
+  }, [state?.audio_inputs?.sources]);
+
+  useEffect(() => {
+    const pin = boothPin();
+    const qs = pin ? `?pin=${encodeURIComponent(pin)}` : "";
+    const es = new EventSource(`/api/meters${qs}`);
     es.onmessage = (ev) => {
       try {
         const frame = JSON.parse(ev.data) as LiveMetersFrame;
@@ -95,7 +151,7 @@ export function App() {
       }
     };
     return () => es.close();
-  }, []);
+  }, [pinRequired]);
 
   const runLiveCmd = async (cmd: string, args: Record<string, unknown> = {}) => {
     try {
@@ -164,11 +220,44 @@ export function App() {
     }
   };
 
+  if (pinRequired) {
+    return (
+      <main className="connection-screen">
+        <form
+          className="modal-card booth-login"
+          onSubmit={(e) => {
+            e.preventDefault();
+            saveBoothPin(pinInput.trim());
+            void refresh();
+          }}
+        >
+          <Brand />
+          <label htmlFor="booth-pin">Enter the sound booth PIN</label>
+          <p className="muted-copy">Ask the booth operator for the four-digit code.</p>
+          <input
+            id="booth-pin"
+            type="password"
+            inputMode="numeric"
+            className="text-input mono"
+            placeholder="••••"
+            value={pinInput}
+            onChange={(e) => setPinInput(e.target.value)}
+            autoFocus
+          />
+          <button type="submit" className="btn btn-primary">
+            Unlock Console
+          </button>
+        </form>
+      </main>
+    );
+  }
+
   if (!state) {
     return (
-      <div style={{ height: "100vh", display: "grid", placeItems: "center", color: "var(--ink-secondary)" }}>
-        Opening HolySound Console…
-      </div>
+      <main className="connection-screen" role="status">
+        <Brand />
+        <p className="muted-copy">{toast?.text || "Opening the console…"}</p>
+      </main>
     );
   }
 
@@ -180,9 +269,12 @@ export function App() {
       <HeaderBar
         state={state}
         masterMeter={masterMeter}
+        audioInputMeters={meters?.audio_inputs}
+        midiPulse={midiPulse}
         onPlayToggle={() => runLiveCmd(state.live.is_playing ? "stop" : "play")}
         onTempoChange={(bpm) => runLiveCmd("set_tempo", { bpm })}
         onUndo={() => runLiveCmd("undo")}
+        onOpenSettings={(initial) => setSettingsTab(initial)}
         onOpenHelp={() => setShowHelp(true)}
       />
 
@@ -198,6 +290,7 @@ export function App() {
           onDismiss={handleDismiss}
           onAutoFix={handleAutoFix}
           onOpenImport={() => setShowImport(true)}
+          onOpenAISettings={() => setSettingsTab("ai")}
           onReset={async () => {
             const next = await api.resetChat();
             setState(next);
@@ -238,6 +331,7 @@ export function App() {
               onMoveFolder={async (track, folder) => setState(await api.moveFolder(track, folder))}
               onSetTrackKey={async (track, follows) => setState(await api.setTrackKey(track, follows))}
               onOpenCheckpoints={() => setShowCheckpoints(true)}
+              onOpenAudioSettings={() => setSettingsTab("audio")}
             />
           )}
 
@@ -295,6 +389,18 @@ export function App() {
       {showImport && <ImportDialog onClose={() => setShowImport(false)} onImport={handleImport} />}
 
       {showHelp && <HelpDialog onClose={() => setShowHelp(false)} />}
+
+      {settingsTab && (
+        <SettingsDialog
+          initialTab={settingsTab}
+          appState={state}
+          audioInputMeters={meters?.audio_inputs}
+          liveMidiEvent={liveMidiEvent}
+          onClose={() => setSettingsTab(null)}
+          onStateUpdated={(next) => setState(next)}
+          onNotify={notify}
+        />
+      )}
 
       {showCheckpoints && (
         <CheckpointsDialog

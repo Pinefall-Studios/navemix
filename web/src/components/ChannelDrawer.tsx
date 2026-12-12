@@ -1,14 +1,23 @@
 import { dbToPercent, formatLevel, formatPan, percentToDb } from "../api";
-import type { AppStatePayload, EqBand, MonitorMode, ReturnState, TrackState } from "../types";
+import type {
+  AppStatePayload,
+  AudioInputMeterReading,
+  EqBand,
+  MonitorMode,
+  ReturnState,
+  TrackState,
+} from "../types";
 import { EqCurveEditor } from "./EqCurveEditor";
 
 interface Props {
   state: AppStatePayload;
   strip: TrackState | ReturnState;
   isReturn: boolean;
+  audioInputMeters?: AudioInputMeterReading[];
   onCmd: (cmd: string, args: Record<string, unknown>) => void;
   onMoveFolder: (track: string, folder: string) => void;
   onSetTrackKey: (track: string, follows: boolean) => void;
+  onOpenAudioSettings: () => void;
   onClose: () => void;
 }
 
@@ -16,13 +25,27 @@ export function ChannelDrawer({
   state,
   strip,
   isReturn,
+  audioInputMeters,
   onCmd,
   onMoveFolder,
   onSetTrackKey,
+  onOpenAudioSettings,
   onClose,
 }: Props) {
   const track = !isReturn ? (strip as TrackState) : null;
   const idx = strip.index;
+  const configuredSources = state.audio_inputs?.sources ?? [];
+  const patchedSource = track
+    ? configuredSources.find((s) => s.route_to_track?.toLowerCase() === track.name.toLowerCase())
+    : undefined;
+  const patchedMeter = patchedSource
+    ? audioInputMeters?.find((m) => m.source_id === patchedSource.id)
+    : undefined;
+  const sourceSelectValue = patchedSource
+    ? `src:${patchedSource.id}`
+    : track && track.input.type === "Ext. In"
+      ? `hw:${track.input.channel}`
+      : "none";
   const defaultIem =
     state.live.available_outputs.find((o) => o.toLowerCase().includes("iem") || o.includes("3/4")) ||
     state.live.available_outputs[1] ||
@@ -99,26 +122,91 @@ export function ChannelDrawer({
 
               <div className="field-row">
                 <span>Source</span>
-                <select
-                  className="select-dark"
-                  value={track.input.type === "Ext. In" ? track.input.channel : "none"}
-                  onChange={(e) => {
-                    const val = e.target.value;
-                    if (val === "none") {
-                      onCmd("set_input", { track_index: idx, type: "No Input", channel: "" });
-                    } else {
-                      onCmd("set_input", { track_index: idx, type: "Ext. In", channel: val });
-                    }
-                  }}
-                >
-                  <option value="none">Backing Track (No Mic)</option>
-                  {state.live.available_inputs.map((ch) => (
-                    <option key={ch} value={ch}>
-                      Live Mic / Input {ch}
-                    </option>
-                  ))}
-                </select>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                  <select
+                    className="select-dark"
+                    style={{ maxWidth: 162 }}
+                    value={sourceSelectValue}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      if (val === "none") {
+                        onCmd("set_input", { track_index: idx, type: "No Input", channel: "" });
+                      } else if (val.startsWith("src:")) {
+                        const sid = val.slice(4);
+                        const found = configuredSources.find((s) => s.id === sid);
+                        onCmd("set_input", {
+                          track_index: idx,
+                          type: "Ext. In",
+                          channel: found?.label || "Audio In",
+                          source_id: sid,
+                        });
+                      } else if (val.startsWith("hw:")) {
+                        onCmd("set_input", { track_index: idx, type: "Ext. In", channel: val.slice(3) });
+                      }
+                    }}
+                  >
+                    <option value="none">Backing Track (No Mic)</option>
+                    {configuredSources.length > 0 && (
+                      <optgroup label="Live Audio Inputs (Mic / Interfaces)">
+                        {configuredSources.map((src) => (
+                          <option key={src.id} value={`src:${src.id}`}>
+                            {src.label}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label="Console Hardware Inputs">
+                      {state.live.available_inputs.map((ch) => (
+                        <option key={ch} value={`hw:${ch}`}>
+                          Live Mic / Input {ch}
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={onOpenAudioSettings}
+                    title="Configure local mic, USB interfaces, and audio input sources"
+                  >
+                    ⚙
+                  </button>
+                </div>
               </div>
+
+              {patchedSource && (
+                <div className="drawer-live-input-strip">
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, fontSize: 11.5 }}>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                      <span
+                        className={`lamp ${
+                          patchedMeter?.clipping
+                            ? "red"
+                            : (patchedMeter?.active ?? patchedSource.active)
+                              ? "green"
+                              : "amber"
+                        }`}
+                      />
+                      <strong>{patchedSource.device_name}</strong>
+                    </span>
+                    <span className="mono muted-copy">
+                      {(patchedMeter?.active ?? patchedSource.active)
+                        ? `${(patchedMeter?.peak_dbfs ?? patchedSource.peak_dbfs).toFixed(1)} dBFS`
+                        : patchedSource.enabled
+                          ? "Listening…"
+                          : "Paused"}
+                    </span>
+                  </div>
+                  <div className="meter-bar-horiz" style={{ width: "100%", height: 5, marginTop: 4 }}>
+                    <div
+                      className={`meter-fill-horiz ${patchedMeter?.clipping ? "clip" : ""}`}
+                      style={{
+                        width: `${Math.min(100, Math.round((patchedMeter?.peak ?? patchedSource.peak) * 100))}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
 
               {track.input.type === "Ext. In" && (
                 <div className="field-row">

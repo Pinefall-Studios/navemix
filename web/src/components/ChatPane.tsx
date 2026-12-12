@@ -14,6 +14,7 @@ interface Props {
   onDismiss: (id: string) => void;
   onAutoFix: (goal: string) => void;
   onOpenImport: () => void;
+  onOpenAISettings: () => void;
   onReset: () => void;
 }
 
@@ -54,6 +55,7 @@ export function ChatPane({
   onDismiss,
   onAutoFix,
   onOpenImport,
+  onOpenAISettings,
   onReset,
 }: Props) {
   const [draft, setDraft] = useState("");
@@ -69,7 +71,7 @@ export function ChatPane({
   const hasCritical = state.diagnostics.some((d) => d.severity === "critical");
 
   useEffect(() => {
-    if (logRef.current) {
+    if (logRef.current && (state.chat.length || streamingText || dockedProposal)) {
       logRef.current.scrollTop = logRef.current.scrollHeight;
     }
   }, [state.chat.length, streamingText, dockedProposal?.id]);
@@ -82,15 +84,29 @@ export function ChatPane({
   };
 
   return (
-    <section className="chat-pane" aria-label="Sound Assistant">
+    <section className="chat-pane" aria-label="NaveMix assistant">
       <div className="chat-top">
-        <div className="chat-heading" title={state.ai.note || state.ai.model}>
+        <button
+          type="button"
+          className="ai-switcher-btn"
+          onClick={onOpenAISettings}
+          title={state.ai.note || "Switch between Claude, ChatGPT, Google subscriptions, or API keys"}
+        >
           <span className={`lamp ${state.ai.ready ? (state.ai.is_demo ? "amber" : "green") : "red"}`} />
-          <span>Sound Assistant</span>
-          <span className="ai-sub">
-            {state.ai.is_demo ? "· Built-in AI" : `· ${state.ai.provider}`}
+          <span style={{ fontWeight: 600 }}>
+            {state.ai.is_demo
+              ? "Built-in AI"
+              : state.ai.label ||
+                (state.ai.provider === "claude-subscription"
+                  ? "Claude Subscription"
+                  : state.ai.provider === "chatgpt-subscription"
+                    ? "ChatGPT Subscription"
+                    : state.ai.provider === "google-subscription"
+                      ? "Google Subscription"
+                      : state.ai.provider)}
           </span>
-        </div>
+          <span className="ai-switch-pill">Switch ▾</span>
+        </button>
 
         {state.chat.length > 0 &&
           (confirmClear ? (
@@ -152,10 +168,9 @@ export function ChatPane({
       <div className="chat-log" ref={logRef}>
         {state.chat.length === 0 && !sending && (
           <div className="welcome-card">
-            <h2>Say what you hear.</h2>
+            <h2>What do you hear?</h2>
             <p>
-              Describe any problem in plain words — nothing changes on the speakers until you review the slip and press{" "}
-              <strong>Apply</strong>.
+              Tell NaveMix what sounds off. Review the suggested changes, then press <strong>Apply</strong> when you’re ready.
             </p>
             <div className="starter-list">
               {STARTERS.map((prompt) => (
@@ -191,7 +206,7 @@ export function ChatPane({
                       ? "Saved to Room"
                       : entry.role === "heard"
                         ? "Listened to Files"
-                        : "HolySound"}
+                        : "NaveMix"}
               </div>
               <div className="turn-body">
                 <RichText text={entry.text} />
@@ -257,7 +272,7 @@ export function ChatPane({
       <div className="composer">
         <div className="composer-row">
           <textarea
-            placeholder="Type what sounds off or what you need…"
+            placeholder="Ask about a channel or song…"
             value={draft}
             disabled={sending || state.busy}
             onChange={(e) => setDraft(e.target.value)}

@@ -30,8 +30,7 @@ export function RoomView({ state, onAddFact, onRemoveFact }: Props) {
         <div>
           <h3 style={{ margin: "0 0 4px", fontSize: 16 }}>Your Church Room</h3>
           <p className="muted-copy">
-            Write down which mics and in-ear outputs your church uses. HolySound remembers this every Sunday so
-            volunteers don&apos;t have to explain the setup again.
+            Save mic assignments, in-ear outputs, and other details here. NaveMix uses these notes when it suggests changes.
           </p>
         </div>
 

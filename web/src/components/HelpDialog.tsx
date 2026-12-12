@@ -7,14 +7,14 @@ export function HelpDialog({ onClose }: Props) {
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
-          <h3>How HolySound Works</h3>
+          <h3>How NaveMix Works</h3>
           <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
             Done
           </button>
         </div>
 
         <p className="muted-copy">
-          Designed for volunteers running church sound with zero sound-engineering training.
+          Start with what you hear in the room. NaveMix can suggest changes to your mix or help you make them yourself.
         </p>
 
         <div className="help-steps">
@@ -32,9 +32,9 @@ export function HelpDialog({ onClose }: Props) {
           <div className="help-step">
             <div className="help-num">2</div>
             <div>
-              <strong>Review the paper Change Slip</strong>
+              <strong>Review the Change Slip</strong>
               <p>
-                Nothing reaches the sanctuary speakers automatically. Check the plain-English list and press{" "}
+                Check each suggestion and press{" "}
                 <strong>Apply</strong> when ready — or press <strong>Undo</strong> anytime.
               </p>
             </div>
@@ -54,9 +54,9 @@ export function HelpDialog({ onClose }: Props) {
           <div className="help-step">
             <div className="help-num">4</div>
             <div>
-              <strong>Use Auto-Fix Mix for a full checkup</strong>
+              <strong>Run Auto-Fix Whole Mix</strong>
               <p>
-                Saves a &ldquo;Before&rdquo; snapshot automatically so you can flip back and forth anytime under{" "}
+                Auto-Fix applies changes immediately. You can restore the previous mix under{" "}
                 <strong>Snapshots</strong>.
               </p>
             </div>

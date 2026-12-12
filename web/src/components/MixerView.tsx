@@ -11,6 +11,7 @@ interface Props {
   onMoveFolder: (track: string, folder: string) => void;
   onSetTrackKey: (track: string, follows: boolean) => void;
   onOpenCheckpoints: () => void;
+  onOpenAudioSettings: () => void;
 }
 
 const ZERO_METER: MeterReading = { peak: 0, average: 0, clipping: false };
@@ -23,11 +24,23 @@ export function MixerView({
   onMoveFolder,
   onSetTrackKey,
   onOpenCheckpoints,
+  onOpenAudioSettings,
 }: Props) {
   const [selected, setSelected] = useState<{ kind: "track" | "return"; index: number } | null>(null);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
 
   const touchedSet = new Set(state.touched.map((s) => s.toLowerCase()));
+  const liveSourceByTrack = new Map<string, { label: string; active: boolean }>();
+  for (const src of state.audio_inputs?.sources ?? []) {
+    if (src.route_to_track) {
+      const m = meters?.audio_inputs?.find((r) => r.source_id === src.id);
+      const active = Boolean(m ? m.active : src.active) && src.enabled && !src.muted;
+      liveSourceByTrack.set(src.route_to_track.toLowerCase(), {
+        label: src.label.length > 10 ? `${src.label.slice(0, 9)}…` : src.label,
+        active,
+      });
+    }
+  }
   const issueByTrack = new Map<string, DiagnosticItem>();
   for (const d of state.diagnostics) {
     const key = d.track.toLowerCase();
@@ -100,21 +113,26 @@ export function MixerView({
               </button>
               {!isFolded && (
                 <div className="folder-strips">
-                  {groupTracks.map((tr) => (
-                    <ChannelStrip
-                      key={tr.index}
-                      strip={tr}
-                      colorHex={state.colors[tr.color] || "#737b87"}
-                      meter={meters?.tracks?.[tr.index] ?? tr.meter ?? ZERO_METER}
-                      selected={selected?.kind === "track" && selected.index === tr.index}
-                      touched={touchedSet.has(tr.name.toLowerCase())}
-                      issue={issueByTrack.get(tr.name.toLowerCase())}
-                      onSelect={() => setSelected({ kind: "track", index: tr.index })}
-                      onVolume={(db) => onCmd("set_volume", { track_index: tr.index, db })}
-                      onMute={(on) => onCmd("set_mute", { track_index: tr.index, on })}
-                      onSolo={(on) => onCmd("set_solo", { track_index: tr.index, on })}
-                    />
-                  ))}
+                  {groupTracks.map((tr) => {
+                    const liveSrc = liveSourceByTrack.get(tr.name.toLowerCase());
+                    return (
+                      <ChannelStrip
+                        key={tr.index}
+                        strip={tr}
+                        colorHex={state.colors[tr.color] || "#737b87"}
+                        meter={meters?.tracks?.[tr.index] ?? tr.meter ?? ZERO_METER}
+                        liveInputLabel={liveSrc?.label ?? null}
+                        liveInputActive={liveSrc?.active ?? false}
+                        selected={selected?.kind === "track" && selected.index === tr.index}
+                        touched={touchedSet.has(tr.name.toLowerCase())}
+                        issue={issueByTrack.get(tr.name.toLowerCase())}
+                        onSelect={() => setSelected({ kind: "track", index: tr.index })}
+                        onVolume={(db) => onCmd("set_volume", { track_index: tr.index, db })}
+                        onMute={(on) => onCmd("set_mute", { track_index: tr.index, on })}
+                        onSolo={(on) => onCmd("set_solo", { track_index: tr.index, on })}
+                      />
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -160,9 +178,11 @@ export function MixerView({
           state={state}
           strip={selectedStrip}
           isReturn={selected.kind === "return"}
+          audioInputMeters={meters?.audio_inputs}
           onCmd={onCmd}
           onMoveFolder={onMoveFolder}
           onSetTrackKey={onSetTrackKey}
+          onOpenAudioSettings={onOpenAudioSettings}
           onClose={() => setSelected(null)}
         />
       ) : (
